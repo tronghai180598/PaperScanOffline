@@ -34,6 +34,12 @@ struct Quad: Codable, Equatable {
 
     var points: [CGPoint] { [topLeft, topRight, bottomRight, bottomLeft] }
 
+    /// Trọng tâm 4 góc.
+    var center: CGPoint {
+        CGPoint(x: (topLeft.x + topRight.x + bottomRight.x + bottomLeft.x) / 4,
+                y: (topLeft.y + topRight.y + bottomRight.y + bottomLeft.y) / 4)
+    }
+
     subscript(index: Int) -> CGPoint {
         get { points[index] }
         set {

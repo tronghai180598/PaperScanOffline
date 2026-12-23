@@ -47,7 +47,7 @@ final class EditorViewModel: ObservableObject {
     func load() async {
         let url = originalURL
         let cg = await Task.detached(priority: .userInitiated) {
-            ImageFiles.downsampledImage(at: url, maxPixelSize: 1600)
+            ImageFiles.downsampledImage(at: url, maxPixelSize: 2400)
         }.value
         guard let cg else { return }
         source = CIImage(cgImage: cg)

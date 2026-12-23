@@ -110,8 +110,14 @@ final class ImageProcessor {
         if w / h > ratio { targetH = w / ratio } else { targetW = h * ratio }
         let sx = targetW / w, sy = targetH / h
         if abs(sx - 1) < 0.005 && abs(sy - 1) < 0.005 { return out }
-        let scaled = out.clampedToExtent().transformed(by: CGAffineTransform(scaleX: sx, y: sy))
-        return scaled.cropped(to: CGRect(x: 0, y: 0, width: floor(targetW), height: floor(targetH)))
+        // Lanczos thay vì phép biến đổi affine (song tuyến) để không làm mềm nét chữ khi kéo giãn.
+        let lanczos = CIFilter.lanczosScaleTransform()
+        lanczos.inputImage = out.clampedToExtent().cropped(to: out.extent.insetBy(dx: -4, dy: -4))
+        lanczos.scale = Float(sy)
+        lanczos.aspectRatio = Float(sx / sy)
+        // Phép co giãn lấy gốc (0,0) làm tâm, nên viền đệm 4 px nằm ngoài khung cắt bên dưới.
+        guard let scaled = lanczos.outputImage else { return out }
+        return scaled.clampedToExtent().cropped(to: CGRect(x: 0, y: 0, width: floor(targetW), height: floor(targetH)))
     }
 
     /// Xoay theo chiều kim đồng hồ (bội số 90°), không nội suy nên không mất nét.
@@ -197,8 +203,8 @@ final class ImageProcessor {
         let sharpen = CIFilter.unsharpMask()
         sharpen.inputImage = cc.outputImage ?? flat
         sharpen.radius = sharpenRadius(for: image)
-        sharpen.intensity = 0.35
-        return (sharpen.outputImage ?? flat).cropped(to: image.extent)
+        sharpen.intensity = 0.7
+        return crispText(sharpen.outputImage ?? flat).cropped(to: image.extent)
     }
 
     func grayscale(_ image: CIImage) -> CIImage {
@@ -207,7 +213,11 @@ final class ImageProcessor {
         cc.inputImage = flat
         cc.saturation = 0
         cc.contrast = 1.08
-        return (cc.outputImage ?? flat).cropped(to: image.extent)
+        let sharpen = CIFilter.unsharpMask()
+        sharpen.inputImage = cc.outputImage ?? flat
+        sharpen.radius = sharpenRadius(for: image)
+        sharpen.intensity = 0.7
+        return crispText(sharpen.outputImage ?? flat).cropped(to: image.extent)
     }
 
     func blackAndWhite(_ image: CIImage) -> CIImage {
@@ -221,7 +231,7 @@ final class ImageProcessor {
         let sharpen = CIFilter.unsharpMask()
         sharpen.inputImage = gray
         sharpen.radius = sharpenRadius(for: image)
-        sharpen.intensity = 0.5
+        sharpen.intensity = 0.8
         let crisp = (sharpen.outputImage ?? gray).cropped(to: image.extent)
 
         let mean = localMean(gray)
@@ -255,6 +265,16 @@ final class ImageProcessor {
         let out = (blur.outputImage ?? small).cropped(to: small.extent)
         return out.transformed(by: CGAffineTransform(scaleX: 1 / scale, y: 1 / scale))
             .clampedToExtent().cropped(to: ext)
+    }
+
+    /// Làm sắc mép chữ ở tầm chi tiết nhỏ (1–1.5 px) sau unsharp mask bán kính lớn hơn – giống hai tầng làm nét
+    /// của các app scan; chỉ tác động lên độ sáng nên không đổi màu dấu/chữ ký.
+    func crispText(_ image: CIImage) -> CIImage {
+        let f = CIFilter.sharpenLuminance()
+        f.inputImage = image
+        f.sharpness = 0.5
+        f.radius = 1.2
+        return f.outputImage ?? image
     }
 
     private func sharpenRadius(for image: CIImage) -> Float {

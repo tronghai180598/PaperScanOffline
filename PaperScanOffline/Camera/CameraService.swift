@@ -96,7 +96,9 @@ final class CameraService: NSObject, ObservableObject {
         }
     }
 
-    /// Ưu tiên camera ảo (triple/dual-wide) để iPhone Pro tự chuyển sang ống siêu rộng khi chụp sát (macro).
+    /// Ưu tiên camera ảo (triple/dual-wide) để iPhone có macro tự chuyển sang ống siêu rộng khi chụp sát.
+    /// Lưu ý: camera ảo mặc định ở zoom 1.0 = ống **siêu rộng (0.5x)**; trên iPhone 12 trở về trước ống này
+    /// lấy nét cố định → ảnh mờ. Vì vậy `configureDevice` luôn đặt zoom về ống góc rộng (xem `wideLensZoomFactor`).
     static func bestBackCamera() -> AVCaptureDevice? {
         let types: [AVCaptureDevice.DeviceType] = [.builtInTripleCamera, .builtInDualWideCamera,
                                                    .builtInDualCamera, .builtInWideAngleCamera]
@@ -155,10 +157,28 @@ final class CameraService: NSObject, ObservableObject {
         DispatchQueue.main.async { self.hasFlash = flashAvailable }
     }
 
+    /// Hệ số zoom ứng với ống góc rộng "1x" của camera ảo: điểm chuyển ống đầu tiên khi camera ảo có ống siêu rộng
+    /// (dual-wide, triple), ngược lại 1.0.
+    static func wideLensZoomFactor(constituents: [AVCaptureDevice.DeviceType], switchOverFactors: [CGFloat]) -> CGFloat {
+        guard constituents.contains(.builtInUltraWideCamera), let first = switchOverFactors.first, first > 1 else { return 1 }
+        return first
+    }
+
+    /// Đổi điểm trên ảnh dọc (chuẩn hóa, gốc trên-trái) sang tọa độ cảm biến (ngang) dùng cho lấy nét/đo sáng
+    /// của camera sau – tương đương `captureDevicePointConverted` khi preview xoay 90°.
+    static func devicePoint(fromPortraitImagePoint p: CGPoint) -> CGPoint {
+        CGPoint(x: min(max(p.y, 0), 1), y: min(max(1 - p.x, 0), 1))
+    }
+
     private func configureDevice(_ device: AVCaptureDevice) {
         do {
             try device.lockForConfiguration()
             defer { device.unlockForConfiguration() }
+            let zoom = Self.wideLensZoomFactor(constituents: device.constituentDevices.map(\.deviceType),
+                                               switchOverFactors: device.virtualDeviceSwitchOverVideoZoomFactors.map {
+                                                   CGFloat(truncating: $0)
+                                               })
+            if zoom > 1, zoom <= device.activeFormat.videoMaxZoomFactor { device.videoZoomFactor = zoom }
             if device.isFocusModeSupported(.continuousAutoFocus) { device.focusMode = .continuousAutoFocus }
             if device.isAutoFocusRangeRestrictionSupported { device.autoFocusRangeRestriction = .near }
             if device.isExposureModeSupported(.continuousAutoExposure) { device.exposureMode = .continuousAutoExposure }
@@ -174,9 +194,75 @@ final class CameraService: NSObject, ObservableObject {
 
     // MARK: - Điều khiển
 
+    // Chỉ truy cập trên sessionQueue.
+    private var lastTrackedFocus: CGPoint?
+    private var lastTrackedFocusTime = Date.distantPast
+    private var lastManualFocusTime = Date.distantPast
+
+    /// Hướng lấy nét/đo sáng liên tục vào giữa tài liệu đang nhận diện (ảnh dọc, chuẩn hóa).
+    /// Giới hạn tần suất để ống kính không bị giật; nhường cho thao tác chạm lấy nét của người dùng trong 4 giây.
+    func trackDocument(center: CGPoint) {
+        sessionQueue.async { [weak self] in
+            guard let self, let d = self.device, d.isFocusPointOfInterestSupported else { return }
+            let now = Date()
+            guard now.timeIntervalSince(self.lastManualFocusTime) > 4,
+                  now.timeIntervalSince(self.lastTrackedFocusTime) > 0.7 else { return }
+            let p = Self.devicePoint(fromPortraitImagePoint: center)
+            if let last = self.lastTrackedFocus, hypot(last.x - p.x, last.y - p.y) < 0.08 { return }
+            do {
+                try d.lockForConfiguration()
+                defer { d.unlockForConfiguration() }
+                d.focusPointOfInterest = p
+                if d.isFocusModeSupported(.continuousAutoFocus) { d.focusMode = .continuousAutoFocus }
+                if d.isExposurePointOfInterestSupported {
+                    d.exposurePointOfInterest = p
+                    if d.isExposureModeSupported(.continuousAutoExposure) { d.exposureMode = .continuousAutoExposure }
+                }
+                self.lastTrackedFocus = p
+                self.lastTrackedFocusTime = now
+            } catch {}
+        }
+    }
+
+    /// Lấy nét một lần vào giữa tài liệu ngay trước khi chụp rồi chờ ống kính dừng (tối đa `timeout`).
+    /// Sau khi chụp, `finishPhoto` trả về chế độ lấy nét liên tục.
+    func focusForCapture(at center: CGPoint?, timeout: TimeInterval = 0.8) async {
+        guard let d = device, d.isFocusModeSupported(.autoFocus) else { return }
+        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+            sessionQueue.async {
+                do {
+                    try d.lockForConfiguration()
+                    if let center, d.isFocusPointOfInterestSupported {
+                        d.focusPointOfInterest = Self.devicePoint(fromPortraitImagePoint: center)
+                    }
+                    d.focusMode = .autoFocus
+                    d.unlockForConfiguration()
+                } catch {}
+                cont.resume()
+            }
+        }
+        try? await Task.sleep(nanoseconds: 100_000_000) // để ống kính bắt đầu quét
+        let deadline = Date().addingTimeInterval(timeout)
+        while d.isAdjustingFocus, Date() < deadline {
+            try? await Task.sleep(nanoseconds: 30_000_000)
+        }
+    }
+
+    private func resumeContinuousFocus() {
+        sessionQueue.async { [weak self] in
+            guard let d = self?.device, d.isFocusModeSupported(.continuousAutoFocus) else { return }
+            do {
+                try d.lockForConfiguration()
+                d.focusMode = .continuousAutoFocus
+                d.unlockForConfiguration()
+            } catch {}
+        }
+    }
+
     /// Chạm để lấy nét: `devicePoint` theo hệ tọa độ thiết bị (0...1).
     func focus(at devicePoint: CGPoint) {
         sessionQueue.async { [weak self] in
+            self?.lastManualFocusTime = Date()
             guard let d = self?.device else { return }
             do {
                 try d.lockForConfiguration()
@@ -254,6 +340,7 @@ final class CameraService: NSObject, ObservableObject {
         let cont = pendingPhoto
         pendingPhoto = nil
         lock.unlock()
+        resumeContinuousFocus()
         cont?.resume(with: result)
     }
 }

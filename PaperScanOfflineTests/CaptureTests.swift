@@ -163,6 +163,28 @@ final class CameraTests: XCTestCase {
         XCTAssertEqual(CameraService.Flash.on.avMode, .on)
     }
 
+    func testVirtualCameraStartsOnWideLensNotUltraWide() {
+        // Triple (iPhone 12 Pro…): ống siêu rộng ở zoom 1.0, ống rộng ở điểm chuyển đầu tiên.
+        XCTAssertEqual(CameraService.wideLensZoomFactor(
+            constituents: [.builtInUltraWideCamera, .builtInWideAngleCamera, .builtInTelephotoCamera],
+            switchOverFactors: [2, 6]), 2)
+        XCTAssertEqual(CameraService.wideLensZoomFactor(
+            constituents: [.builtInUltraWideCamera, .builtInWideAngleCamera], switchOverFactors: [2]), 2)
+        // Dual (rộng + tele) hoặc camera đơn: zoom 1.0 đã là ống rộng.
+        XCTAssertEqual(CameraService.wideLensZoomFactor(
+            constituents: [.builtInWideAngleCamera, .builtInTelephotoCamera], switchOverFactors: [2]), 1)
+        XCTAssertEqual(CameraService.wideLensZoomFactor(constituents: [], switchOverFactors: []), 1)
+    }
+
+    func testPortraitPointMapsToSensorPoint() {
+        // Ảnh dọc = cảm biến xoay 90° theo chiều kim đồng hồ.
+        XCTAssertEqual(CameraService.devicePoint(fromPortraitImagePoint: CGPoint(x: 0.5, y: 0.5)), CGPoint(x: 0.5, y: 0.5))
+        XCTAssertEqual(CameraService.devicePoint(fromPortraitImagePoint: CGPoint(x: 0, y: 0)), CGPoint(x: 0, y: 1))
+        XCTAssertEqual(CameraService.devicePoint(fromPortraitImagePoint: CGPoint(x: 1, y: 0)), CGPoint(x: 0, y: 0))
+        XCTAssertEqual(CameraService.devicePoint(fromPortraitImagePoint: CGPoint(x: 0.25, y: 0.9)), CGPoint(x: 0.9, y: 0.75))
+        XCTAssertEqual(Quad.inset(by: 0.1).center, CGPoint(x: 0.5, y: 0.5))
+    }
+
     func testCaptureWithoutConfiguredCameraFailsGracefully() async {
         let camera = CameraService()
         XCTAssertEqual(camera.status, .idle)

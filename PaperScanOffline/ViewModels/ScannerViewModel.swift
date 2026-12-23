@@ -73,6 +73,7 @@ final class ScannerViewModel: ObservableObject {
         frameSize = result.imageSize
         if let q = result.detection?.quad {
             missedFrames = 0
+            camera.trackDocument(center: q.center)
             // Làm mượt khung viền; nhảy thẳng nếu giấy di chuyển xa.
             if let current = detectedQuad, current.maxCornerDistance(to: q) < 0.15 {
                 detectedQuad = current.interpolated(to: q, factor: 0.55)
@@ -107,13 +108,14 @@ final class ScannerViewModel: ObservableObject {
             hint = "Đã chụp – đặt trang tiếp theo"
         case .capture:
             captureProgress = 1
-            Task { await capture() }
+            Task { await capture(auto: true) }
         }
     }
 
     // MARK: - Chụp
 
-    func capture() async {
+    /// - Parameter auto: chụp do bộ tự chụp kích hoạt (camera đã ổn định nét/sáng ≥ 0.9 s).
+    func capture(auto: Bool = false) async {
         guard !isCapturing, canCaptureMore else { return }
         isCapturing = true
         analyzer.isPaused = true
@@ -122,10 +124,15 @@ final class ScannerViewModel: ObservableObject {
             analyzer.isPaused = false
         }
         let liveQuad = detectedQuad
-        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-        shutterFlash += 1
-        hint = "Đang chụp…"
         do {
+            // Chụp tay (hoặc ống kính vẫn đang chỉnh): lấy nét một lần vào giữa trang rồi mới bấm.
+            if !auto || !camera.isSettled {
+                hint = "Đang lấy nét…"
+                await camera.focusForCapture(at: liveQuad?.center ?? CGPoint(x: 0.5, y: 0.5))
+            }
+            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+            shutterFlash += 1
+            hint = "Đang chụp…"
             let data = try await camera.capturePhoto()
             let page = try await CaptureProcessor.prepare(imageData: data, fallbackQuad: liveQuad)
             pages.append(page)

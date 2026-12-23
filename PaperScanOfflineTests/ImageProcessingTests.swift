@@ -1,4 +1,5 @@
 import CoreImage
+import CoreImage.CIFilterBuiltins
 import simd
 import XCTest
 @testable import PaperScanOffline
@@ -144,6 +145,39 @@ final class ColorModeTests: XCTestCase {
     }
 
     // Màu không bị mất khi lưu file (JPEG) và đọc lại
+    func testSharpeningRestoresSoftTextStroke() {
+        // Nét chữ 3 px bị mờ (mô phỏng ảnh hơi out nét) trên giấy trắng.
+        let paper = CIImage(color: CIColor(red: 0.95, green: 0.95, blue: 0.95)).cropped(to: CGRect(x: 0, y: 0, width: 240, height: 240))
+        let stroke = CIImage(color: CIColor(red: 0.1, green: 0.1, blue: 0.1)).cropped(to: CGRect(x: 119, y: 0, width: 3, height: 240))
+        let blur = CIFilter.gaussianBlur()
+        blur.inputImage = stroke.composited(over: paper).clampedToExtent()
+        blur.radius = 1.6
+        let soft = (blur.outputImage ?? paper).cropped(to: paper.extent)
+
+        let onStroke = CGPoint(x: 120.5 / 240, y: 0.5)
+        let besideStroke = CGPoint(x: 132.5 / 240, y: 0.5)
+        // So với cùng ảnh chỉ cân bằng sáng (chưa làm nét).
+        for (mode, gain) in [(FilterMode.enhanced, Float(1.05)), (.grayscale, Float(1.03))] {
+            let base = p.normalizeIllumination(soft, gain: gain)
+            let before = Pixel.luminance(Pixel.sample(base, at: onStroke, radius: 0))
+            let out = p.applyFilter(mode, to: soft)
+            XCTAssertEqual(out.extent, soft.extent)
+            let after = Pixel.luminance(Pixel.sample(out, at: onStroke, radius: 0))
+            XCTAssertLessThan(after, before - 0.025, "\(mode): nét chữ phải đậm/sắc hơn sau làm nét")
+            XCTAssertGreaterThan(Pixel.luminance(Pixel.sample(out, at: besideStroke, radius: 1)), 0.9,
+                                 "\(mode): nền cạnh chữ phải vẫn trắng, không viền xám")
+        }
+    }
+
+    func testAspectStretchUsesFullTargetSizeWithoutTransparentEdges() {
+        let img = TestImages.scene(quad: TestImages.standardQuad)
+        let out = p.perspectiveCorrected(img, quad: TestImages.standardQuad)
+        XCTAssertEqual(out.extent.origin, .zero)
+        for pt in [CGPoint(x: 0.002, y: 0.5), CGPoint(x: 0.998, y: 0.5), CGPoint(x: 0.5, y: 0.002), CGPoint(x: 0.5, y: 0.998)] {
+            XCTAssertGreaterThan(Pixel.luminance(Pixel.sample(out, at: pt, radius: 0)), 0.3, "Mép \(pt) không được trong suốt/đen")
+        }
+    }
+
     func testColorSurvivesJPEGRoundTrip() throws {
         let out = p.applyFilter(.enhanced, to: shadowed)
         let data = try XCTUnwrap(p.jpegData(from: out, quality: 0.9))
