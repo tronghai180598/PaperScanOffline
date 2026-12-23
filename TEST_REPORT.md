@@ -4,7 +4,7 @@
 | Hạng mục | Trạng thái |
 |---|---|
 | Build ứng dụng (Debug + Release iphoneos) | ✅ **BUILD SUCCEEDED** – GitHub Actions `macos-15`, Xcode 16.4 (23/12/2026) |
-| Chạy XCTest trên iOS Simulator | ✅ **67 test: 66 đạt, 0 lỗi, 1 bỏ qua** (test camera – simulator không có camera) |
+| Chạy XCTest trên iOS Simulator | ✅ **69 test: 68 đạt, 0 lỗi, 1 bỏ qua** (test camera – simulator không có camera) |
 | Thử trên iPhone thật | ⛔ **Chưa thực hiện** |
 | Kiểm chứng toán học của thuật toán ước lượng tỷ lệ giấy | ✅ **Đã chạy** (bản port C# 1:1, xem mục 3) |
 | Kiểm tra tham số của các test tỷ lệ/phối cảnh | ✅ **Đã chạy** (C#) |
@@ -21,6 +21,8 @@
 4. Phản hồi từ iPhone thật: ảnh kém nét. Nguyên nhân: camera ảo mặc định ở ống siêu rộng (lấy nét cố định trên iPhone 12).
    Sửa: dùng ống rộng 1x, lấy nét theo trang, lấy nét lại trước khi chụp tay, nội suy Lanczos, làm nét 2 tầng; thêm 4 test.
    CI chuyển sang `macos-15-intel` (runner arm64 không được cấp). Lần 3: **67 test, 0 lỗi, 1 bỏ qua.**
+5. Phản hồi từ iPhone thật: bóng điện thoại còn trên bản scan. Sửa: hai bản đồ chiếu sáng (mịn bám mép bóng + thô cho khối tối),
+   đóng hình thái; bộ nhận diện chọn ứng viên lớn và giống A4 nhất. Thêm 2 test. Lần 4: **69 test, 0 lỗi, 1 bỏ qua.**
 
 Giao diện, camera, tự chụp thật, Neural Engine, lưu vào Photos/Files và hiệu năng trên máy thật **chưa được kiểm chứng** –
 cần chạy checklist ở mục 4 trên iPhone.
@@ -32,7 +34,7 @@ xcodebuild test -project PaperScanOffline.xcodeproj -scheme PaperScanOffline \
 ```
 Chạy thêm một lần trên iPhone thật (camera + Neural Engine cho nhận diện tài liệu).
 
-## 2. Danh mục test (67 test, 5 file)
+## 2. Danh mục test (69 test, 5 file)
 Ảnh kiểm thử được **sinh tổng hợp** (`TestSupport.swift`): tờ A4 có 14 dòng chữ 11pt, nét mảnh 1 px, khối chữ đậm, khối ảnh màu
 gradient, chữ ký xanh, con dấu đỏ; được chiếu qua **camera pinhole thật** (nghiêng 24°/14°) lên mặt bàn tối, tùy chọn bóng đổ
 (tối 45%) và thiếu sáng (40% độ sáng). Vì nội dung đã biết, test đo màu tại từng vị trí thay vì chỉ "chạy không lỗi".
