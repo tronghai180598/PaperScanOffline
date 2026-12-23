@@ -3,17 +3,24 @@
 ## Tóm tắt trung thực
 | Hạng mục | Trạng thái |
 |---|---|
-| Build ứng dụng | ⛔ **Chưa thực hiện** – dự án được tạo trên Windows, không có Xcode |
-| Chạy 62 XCTest | ⛔ **Chưa thực hiện** – cần Mac + Xcode 16 |
+| Build ứng dụng (Debug + Release iphoneos) | ✅ **BUILD SUCCEEDED** – GitHub Actions `macos-15`, Xcode 16.4 (23/12/2026) |
+| Chạy XCTest trên iOS Simulator | ✅ **63 test: 62 đạt, 0 lỗi, 1 bỏ qua** (test camera – simulator không có camera) |
 | Thử trên iPhone thật | ⛔ **Chưa thực hiện** |
 | Kiểm chứng toán học của thuật toán ước lượng tỷ lệ giấy | ✅ **Đã chạy** (bản port C# 1:1, xem mục 3) |
 | Kiểm tra tham số của các test tỷ lệ/phối cảnh | ✅ **Đã chạy** (C#) |
 | Audit quyền riêng tư/offline trên mã nguồn | ✅ **Đã chạy** (xem PRIVACY_AUDIT.md) |
 | Kiểm tra cân bằng ngoặc `{}`/`()` toàn bộ 36 file Swift | ✅ Đã chạy, không lỗi |
 
-Vì code **chưa từng được biên dịch**, khả năng cao lần build đầu sẽ có vài lỗi biên dịch nhỏ cần sửa.
-Các test chưa chạy nên **chưa có tính năng nào được xác nhận hoạt động**; các ngưỡng số trong test là ước lượng thiết kế
-và có thể cần tinh chỉnh sau lần chạy đầu tiên.
+### Lịch sử chạy CI
+1. Lần 1: build không lỗi biên dịch; test **55 đạt / 7 lỗi / 1 bỏ qua**. Cả 7 lỗi cùng một nguyên nhân:
+   `VNDetectDocumentSegmentationRequest` trên Simulator trả về một dải sát mép dưới ảnh với độ tin cậy cao (kể cả ảnh trống),
+   nên `CaptureProcessor` cắt sai vùng (kéo theo 3 lỗi ở `DocumentStoreTests`). Nhánh dự phòng `VNDetectRectanglesRequest` đúng.
+2. Sửa: loại kết quả phân đoạn có ≥ 3 góc dính viền ảnh → dùng nhánh dự phòng; thêm test
+   `testRejectsSegmentationResultHuggingImageBorder`.
+3. Lần 2: **63 test, 0 lỗi, 1 bỏ qua.**
+
+Giao diện, camera, tự chụp thật, Neural Engine, lưu vào Photos/Files và hiệu năng trên máy thật **chưa được kiểm chứng** –
+cần chạy checklist ở mục 4 trên iPhone.
 
 ## 1. Cách chạy
 ```bash
@@ -22,7 +29,7 @@ xcodebuild test -project PaperScanOffline.xcodeproj -scheme PaperScanOffline \
 ```
 Chạy thêm một lần trên iPhone thật (camera + Neural Engine cho nhận diện tài liệu).
 
-## 2. Danh mục test (62 test, 5 file)
+## 2. Danh mục test (63 test, 5 file)
 Ảnh kiểm thử được **sinh tổng hợp** (`TestSupport.swift`): tờ A4 có 14 dòng chữ 11pt, nét mảnh 1 px, khối chữ đậm, khối ảnh màu
 gradient, chữ ký xanh, con dấu đỏ; được chiếu qua **camera pinhole thật** (nghiêng 24°/14°) lên mặt bàn tối, tùy chọn bóng đổ
 (tối 45%) và thiếu sáng (40% độ sáng). Vì nội dung đã biết, test đo màu tại từng vị trí thay vì chỉ "chạy không lỗi".
@@ -73,10 +80,11 @@ chụp tối chỉ sáng lên ~0,90; nay ngưỡng được tính theo mức sá
 - [ ] Dark Mode / Light Mode, cỡ chữ lớn (Dynamic Type), VoiceOver đọc được các nút chính.
 
 ## 5. Giới hạn đã biết
-- Code chưa từng được biên dịch/chạy (xem trên).
+- Chưa chạy trên iPhone thật (xem trên).
 - Kernel Core Image viết bằng CIKL (`CIColorKernel(source:)`) – đã bị Apple đánh dấu deprecated nhưng vẫn chạy trên iOS 17/18;
   sau này nên chuyển sang Metal kernel.
-- `VNDetectDocumentSegmentationRequest` có thể không chạy trên simulator; app tự chuyển sang `VNDetectRectanglesRequest`.
+- `VNDetectDocumentSegmentationRequest` trả kết quả sai trên simulator (xem lịch sử CI); app loại kết quả dính viền và
+  chuyển sang `VNDetectRectanglesRequest`. Chưa biết trên iPhone thật mạng phân đoạn có tốt hơn không.
 - Chế độ "Màu nâng cao" làm trắng cả giấy màu (ví dụ giấy vàng) – đó là chủ đích; dùng "Màu gốc" để giữ màu giấy.
 - Chưa có OCR (nhận dạng chữ) – có thể thêm bằng Vision `VNRecognizeTextRequest` (vẫn offline).
 - Chỉ hỗ trợ iPhone, hướng dọc.
