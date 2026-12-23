@@ -1,0 +1,80 @@
+# Build + test PaperScan Offline trên máy Mac cloud của GitHub (không cần Mac riêng).
+# Kết quả: báo cáo test + file PaperScanOffline-unsigned.ipa để cài bằng Sideloadly/AltStore từ Windows.
+name: iOS build & test
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  test:
+    name: Chạy XCTest trên iOS Simulator
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Phiên bản Xcode
+        run: xcodebuild -version
+
+      - name: Chạy test
+        run: |
+          set -o pipefail
+          UDID=$(xcrun simctl list devices available -j | python3 -c "
+          import json, sys
+          d = json.load(sys.stdin)['devices']
+          print(next(x['udid'] for k, v in d.items() if 'iOS' in k for x in v if x['name'].startswith('iPhone')))")
+          echo "Simulator: $UDID"
+          xcodebuild test \
+            -project PaperScanOffline.xcodeproj \
+            -scheme PaperScanOffline \
+            -destination "id=$UDID" \
+            -resultBundlePath TestResults.xcresult \
+            CODE_SIGNING_ALLOWED=NO | tee test.log
+
+      - name: Tải lên kết quả test
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-results
+          path: |
+            test.log
+            TestResults.xcresult
+
+  ipa:
+    name: Build IPA (chưa ký)
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build Release cho iPhone
+        run: |
+          set -o pipefail
+          xcodebuild build \
+            -project PaperScanOffline.xcodeproj \
+            -scheme PaperScanOffline \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" | tee build.log
+
+      - name: Đóng gói IPA
+        run: |
+          mkdir -p Payload
+          cp -R build/Build/Products/Release-iphoneos/PaperScanOffline.app Payload/
+          zip -qry PaperScanOffline-unsigned.ipa Payload
+
+      - name: Tải lên IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: PaperScanOffline-ipa
+          path: PaperScanOffline-unsigned.ipa
+
+      - name: Tải lên log build
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log
+          path: build.log

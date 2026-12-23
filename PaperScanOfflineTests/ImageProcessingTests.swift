@@ -1,0 +1,196 @@
+import CoreImage
+import simd
+import XCTest
+@testable import PaperScanOffline
+
+/// Nắn phối cảnh + các chế độ màu, đo định lượng trên ảnh tổng hợp.
+final class PerspectiveTests: XCTestCase {
+    let p = ImageProcessor.shared
+
+    func testTiltedPaperBecomesUprightRectangleWithTrueRatio() {
+        let scene = TestImages.scene(quad: TestImages.standardQuad)
+        let out = p.perspectiveCorrected(scene, quad: TestImages.standardQuad)
+        let ratio = out.extent.width / out.extent.height
+        XCTAssertEqual(Double(ratio), 840.0 / 1188.0, accuracy: 0.707 * 0.02, "Phải giữ đúng tỷ lệ A4")
+        XCTAssertEqual(out.extent.origin, .zero)
+        XCTAssertGreaterThan(out.extent.height, 900, "Không được làm giảm độ phân giải")
+
+        // Nội dung nằm đúng vị trí sau khi nắn
+        XCTAssertGreaterThan(Pixel.redness(Pixel.sample(out, at: TestImages.stampCenter)), 0.4)
+        XCTAssertGreaterThan(Pixel.blueness(Pixel.sample(out, at: TestImages.blueBar)), 0.3)
+        XCTAssertGreaterThan(Pixel.luminance(Pixel.sample(out, at: TestImages.emptyPaper)), 0.85)
+    }
+
+    func testEdgesContainPaperNotDesk() {
+        let scene = TestImages.scene(quad: TestImages.standardQuad)
+        let out = p.perspectiveCorrected(scene, quad: TestImages.standardQuad)
+        // Gần 4 mép (2%) phải là giấy sáng, không phải mặt bàn tối → cắt đúng, không mất mép
+        for pt in [CGPoint(x: 0.5, y: 0.02), CGPoint(x: 0.02, y: 0.6), CGPoint(x: 0.98, y: 0.6), CGPoint(x: 0.5, y: 0.98)] {
+            XCTAssertGreaterThan(Pixel.luminance(Pixel.sample(out, at: pt, radius: 1)), 0.75, "Mép \(pt)")
+        }
+    }
+
+    func testFullQuadIsIdentity() {
+        let img = TestImages.flatPaperCI
+        XCTAssertEqual(p.perspectiveCorrected(img, quad: .full).extent, img.extent)
+    }
+
+    func testRotationSwapsDimensionsAndKeepsContent() {
+        let img = TestImages.flatPaperCI
+        let r = p.rotated(img, degrees: 90)
+        XCTAssertEqual(r.extent.size, CGSize(width: img.extent.height, height: img.extent.width))
+        XCTAssertEqual(r.extent.origin, .zero)
+        XCTAssertEqual(p.rotated(img, degrees: 360).extent, img.extent)
+        // Sau khi xoay phải 90°, điểm (x, y) chuyển thành (1 - y, x)
+        let s = TestImages.stampCenter
+        XCTAssertGreaterThan(Pixel.redness(Pixel.sample(r, at: CGPoint(x: 1 - s.y, y: s.x))), 0.4)
+    }
+
+    func testRenderingIsAtFullResolution() {
+        let img = TestImages.flatPaperCI
+        let out = p.process(img, quad: .full, rotation: 0, filter: .enhanced, adjustments: .neutral)
+        XCTAssertEqual(out.extent, img.extent)
+    }
+}
+
+final class ColorModeTests: XCTestCase {
+    let p = ImageProcessor.shared
+    lazy var shadowed: CIImage = {
+        let scene = TestImages.scene(quad: TestImages.standardQuad, shadow: true)
+        return self.p.perspectiveCorrected(scene, quad: TestImages.standardQuad)
+    }()
+
+    // A. Màu gốc
+    func testOriginalKeepsColorsExactly() {
+        let out = p.applyFilter(.original, to: shadowed)
+        for pt in [TestImages.stampCenter, TestImages.blueBar, TestImages.photoBlock, TestImages.emptyPaper] {
+            let a = Pixel.sample(shadowed, at: pt), b = Pixel.sample(out, at: pt)
+            XCTAssertLessThan(simd_length(a - b), 0.01, "Màu gốc không được thay đổi tại \(pt)")
+        }
+    }
+
+    // B. Màu nâng cao
+    func testEnhancedWhitensPaperRemovesShadowAndKeepsStampAndSignature() {
+        let out = p.applyFilter(.enhanced, to: shadowed)
+        let litBefore = Pixel.luminance(Pixel.sample(shadowed, at: TestImages.emptyPaperRight))
+        let shadowBefore = Pixel.luminance(Pixel.sample(shadowed, at: TestImages.emptyPaperLeft))
+        let lit = Pixel.luminance(Pixel.sample(out, at: TestImages.emptyPaperRight))
+        let shade = Pixel.luminance(Pixel.sample(out, at: TestImages.emptyPaperLeft))
+
+        XCTAssertGreaterThan(litBefore - shadowBefore, 0.12, "Ảnh test phải có bóng đổ rõ")
+        XCTAssertGreaterThan(lit, 0.93, "Nền giấy phải sáng")
+        XCTAssertGreaterThan(shade, 0.90, "Vùng bị bóng cũng phải sáng")
+        XCTAssertLessThan(abs(lit - shade), 0.05, "Bóng đổ phải gần như biến mất")
+
+        XCTAssertGreaterThan(Pixel.redness(Pixel.sample(out, at: TestImages.stampCenter)), 0.45, "Dấu đỏ phải còn đỏ")
+        XCTAssertGreaterThan(Pixel.blueness(Pixel.sample(out, at: TestImages.blueBar)), 0.30, "Chữ ký xanh phải còn xanh")
+        XCTAssertGreaterThan(Pixel.chroma(Pixel.sample(out, at: TestImages.photoBlock)), 0.25, "Ảnh màu phải còn màu")
+        XCTAssertLessThan(Pixel.luminance(Pixel.sample(out, at: TestImages.boldBlock)), 0.2, "Chữ phải đậm rõ")
+    }
+
+    // C. Ảnh xám
+    func testGrayscaleIsNeutralAndKeepsTonalLevels() {
+        let out = p.applyFilter(.grayscale, to: shadowed)
+        let stamp = Pixel.sample(out, at: TestImages.stampCenter)
+        XCTAssertLessThan(Pixel.chroma(stamp), 0.02, "Ảnh xám không còn màu")
+        let paper = Pixel.luminance(Pixel.sample(out, at: TestImages.emptyPaper))
+        let ink = Pixel.luminance(Pixel.sample(out, at: TestImages.boldBlock))
+        let stampL = Pixel.luminance(stamp)
+        XCTAssertGreaterThan(paper, 0.9)
+        XCTAssertLessThan(ink, 0.2)
+        XCTAssertTrue(stampL > ink + 0.1 && stampL < paper - 0.1, "Dấu đỏ phải thành mức xám trung gian")
+    }
+
+    // D. Trắng đen
+    func testBlackWhiteGivesWhitePaperAndSolidBlackText() {
+        let out = p.applyFilter(.blackWhite, to: shadowed)
+        XCTAssertGreaterThan(Pixel.luminance(Pixel.sample(out, at: TestImages.emptyPaperLeft)), 0.95, "Nền trắng cả trong vùng bóng")
+        XCTAssertGreaterThan(Pixel.luminance(Pixel.sample(out, at: TestImages.emptyPaperRight)), 0.95)
+        XCTAssertLessThan(Pixel.luminance(Pixel.sample(out, at: TestImages.boldBlock)), 0.1, "Khối chữ đậm không bị rỗng ruột")
+        XCTAssertLessThan(Pixel.luminance(Pixel.sample(out, at: TestImages.blueBar, radius: 1)), 0.3, "Chữ ký thành nét đen")
+        XCTAssertLessThan(Pixel.chroma(Pixel.sample(out, at: TestImages.stampCenter)), 0.02)
+    }
+
+    func testBlackWhiteKeepsOnePixelLines() {
+        let flat = TestImages.flatPaperCI
+        let out = p.applyFilter(.blackWhite, to: flat)
+        let y = TestImages.thinLineY + 0.5
+        let onLine = Pixel.sample(out, at: CGPoint(x: 0.5, y: y / 1188), radius: 0)
+        let beside = Pixel.sample(out, at: CGPoint(x: 0.5, y: (y + 6) / 1188), radius: 0)
+        XCTAssertLessThan(Pixel.luminance(onLine), 0.5, "Nét mảnh 1px phải được giữ")
+        XCTAssertGreaterThan(Pixel.luminance(beside), 0.9)
+    }
+
+    // E. Màu sống động
+    func testVividIsMoreColorfulButNotClipped() {
+        let enhanced = p.applyFilter(.enhanced, to: shadowed)
+        let vivid = p.applyFilter(.vivid, to: shadowed)
+        let ce = Pixel.chroma(Pixel.sample(enhanced, at: TestImages.photoBlock))
+        let cv = Pixel.chroma(Pixel.sample(vivid, at: TestImages.photoBlock))
+        XCTAssertGreaterThanOrEqual(cv, ce - 0.01)
+        XCTAssertGreaterThan(Pixel.redness(Pixel.sample(vivid, at: TestImages.stampCenter)), 0.45)
+        XCTAssertGreaterThan(Pixel.blueness(Pixel.sample(vivid, at: TestImages.blueBar)), 0.30)
+        XCTAssertGreaterThan(Pixel.luminance(Pixel.sample(vivid, at: TestImages.emptyPaper)), 0.9)
+    }
+
+    // Thiếu sáng
+    func testLowLightPageIsRecovered() {
+        let dark = TestImages.scene(quad: TestImages.standardQuad, brightness: 0.4)
+        let corrected = p.perspectiveCorrected(dark, quad: TestImages.standardQuad)
+        XCTAssertLessThan(Pixel.luminance(Pixel.sample(corrected, at: TestImages.emptyPaper)), 0.5)
+        let out = p.applyFilter(.enhanced, to: corrected)
+        XCTAssertGreaterThan(Pixel.luminance(Pixel.sample(out, at: TestImages.emptyPaper)), 0.9)
+        XCTAssertGreaterThan(Pixel.redness(Pixel.sample(out, at: TestImages.stampCenter)), 0.35)
+    }
+
+    // Màu không bị mất khi lưu file (JPEG) và đọc lại
+    func testColorSurvivesJPEGRoundTrip() throws {
+        let out = p.applyFilter(.enhanced, to: shadowed)
+        let data = try XCTUnwrap(p.jpegData(from: out, quality: 0.9))
+        let back = try XCTUnwrap(CIImage(data: data))
+        XCTAssertGreaterThan(Pixel.redness(Pixel.sample(back, at: TestImages.stampCenter)), 0.45)
+        XCTAssertGreaterThan(Pixel.blueness(Pixel.sample(back, at: TestImages.blueBar)), 0.28)
+    }
+}
+
+final class AdjustmentTests: XCTestCase {
+    let p = ImageProcessor.shared
+    let gray = CIImage(color: CIColor(red: 0.5, green: 0.5, blue: 0.5)).cropped(to: CGRect(x: 0, y: 0, width: 64, height: 64))
+    let red = CIImage(color: CIColor(red: 0.8, green: 0.1, blue: 0.1)).cropped(to: CGRect(x: 0, y: 0, width: 64, height: 64))
+    let center = CGPoint(x: 0.5, y: 0.5)
+
+    func testNeutralAdjustmentsChangeNothing() {
+        let out = p.applyAdjustments(.neutral, to: red)
+        XCTAssertLessThan(simd_length(Pixel.sample(out, at: center) - Pixel.sample(red, at: center)), 0.005)
+    }
+
+    func testBrightnessExposureContrastSaturation() {
+        func lum(_ a: ImageAdjustments, _ img: CIImage) -> Double { Pixel.luminance(Pixel.sample(p.applyAdjustments(a, to: img), at: center)) }
+        let base = lum(.neutral, gray)
+        XCTAssertGreaterThan(lum(ImageAdjustments(brightness: 0.2), gray), base + 0.1)
+        XCTAssertLessThan(lum(ImageAdjustments(brightness: -0.2), gray), base - 0.1)
+        XCTAssertGreaterThan(lum(ImageAdjustments(exposure: 1), gray), base + 0.1)
+
+        let desaturated = Pixel.sample(p.applyAdjustments(ImageAdjustments(saturation: 0), to: red), at: center)
+        XCTAssertLessThan(Pixel.chroma(desaturated), 0.02)
+        let boosted = Pixel.sample(p.applyAdjustments(ImageAdjustments(saturation: 1.5), to: red), at: center)
+        XCTAssertGreaterThanOrEqual(Pixel.chroma(boosted), Pixel.chroma(Pixel.sample(red, at: center)) - 0.01)
+    }
+
+    func testShadowReductionFlattensLighting() {
+        let scene = TestImages.scene(quad: TestImages.standardQuad, shadow: true)
+        let doc = p.perspectiveCorrected(scene, quad: TestImages.standardQuad)
+        let out = p.applyAdjustments(ImageAdjustments(shadowReduction: 1), to: doc)
+        let diffBefore = abs(Pixel.luminance(Pixel.sample(doc, at: TestImages.emptyPaperRight))
+                             - Pixel.luminance(Pixel.sample(doc, at: TestImages.emptyPaperLeft)))
+        let diffAfter = abs(Pixel.luminance(Pixel.sample(out, at: TestImages.emptyPaperRight))
+                            - Pixel.luminance(Pixel.sample(out, at: TestImages.emptyPaperLeft)))
+        XCTAssertLessThan(diffAfter, diffBefore * 0.4)
+    }
+
+    func testAdjustmentsKeepExtent() {
+        let a = ImageAdjustments(brightness: 0.1, contrast: 1.3, exposure: 0.4, saturation: 1.2,
+                                 sharpness: 0.6, shadowReduction: 0.5, shadows: 0.4, highlights: 0.7)
+        XCTAssertEqual(p.applyAdjustments(a, to: TestImages.flatPaperCI).extent, TestImages.flatPaperCI.extent)
+    }
+}

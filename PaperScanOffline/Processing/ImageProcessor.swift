@@ -1,0 +1,324 @@
+import CoreImage
+import CoreImage.CIFilterBuiltins
+import ImageIO
+import UIKit
+
+/// Toàn bộ pipeline xử lý ảnh, 100% trên máy bằng Core Image (GPU).
+///
+/// Thứ tự: ảnh gốc → nắn phối cảnh theo Quad → xoay → bộ lọc màu → điều chỉnh thủ công.
+/// Ảnh gốc **không bao giờ bị ghi đè**; mọi bước đều có thể làm lại.
+final class ImageProcessor {
+    static let shared = ImageProcessor()
+
+    /// Không gian làm việc sRGB mở rộng (đã mã hóa gamma): ngưỡng trắng/đen mang tính cảm quan,
+    /// còn dải "mở rộng" giữ được màu Display P3 của camera iPhone trong lúc xử lý.
+    let context: CIContext
+    let outputColorSpace: CGColorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
+
+    init() {
+        context = CIContext(options: [
+            .workingColorSpace: CGColorSpace(name: CGColorSpace.extendedSRGB)!,
+            .workingFormat: CIFormat.RGBAh,
+            .cacheIntermediates: false
+        ])
+    }
+
+    // MARK: - Kernel tùy biến
+
+    /// Chia ảnh cho bản đồ chiếu sáng: nền giấy → trắng, bóng đổ biến mất,
+    /// **tỷ lệ giữa các kênh màu được giữ** nên dấu đỏ vẫn đỏ, chữ ký xanh vẫn xanh.
+    ///
+    /// - `b`: chiếu sáng cục bộ; `g`: mức sáng giấy toàn cục (ảnh hằng số).
+    /// - `chroma`: giữ bao nhiêu phần màu của ánh sáng khi chia (1 = cân bằng trắng hoàn toàn,
+    ///   0 = chỉ cân bằng độ sáng). Giá trị ~0.6 khử ám vàng của đèn nhưng không làm đổi sắc ảnh màu.
+    /// - Ánh sáng không được nhỏ hơn 50% mức giấy toàn cục → khối tối lớn (ảnh, logo) không bị "cháy",
+    ///   trong khi trang chụp thiếu sáng vẫn được kéo sáng đủ.
+    private static let divideKernel: CIColorKernel? = CIColorKernel(source: """
+    kernel vec4 psDivide(__sample s, __sample b, __sample g, float gain, float chroma) {
+        float gm = max(max(g.r, g.g), g.b);
+        float m = max(max(b.r, b.g), b.b);
+        vec3 illum = mix(vec3(m), b.rgb, chroma);
+        illum = max(illum, vec3(max(0.5 * gm, 0.06)));
+        vec3 r = clamp(s.rgb / illum * gain, 0.0, 1.0);
+        return vec4(r, s.a);
+    }
+    """)
+
+    /// Ngưỡng thích nghi (adaptive threshold) có làm mềm biên để giữ nét chữ mảnh:
+    /// điểm là "mực" nếu tối hơn trung bình cục bộ một khoảng `offset`, hoặc tối hơn `floorLevel`
+    /// (để vùng chữ đậm lớn không bị rỗng ruột).
+    private static let adaptiveKernel: CIColorKernel? = CIColorKernel(source: """
+    kernel vec4 psAdaptiveBW(__sample s, __sample m, float offset, float floorLevel, float softness) {
+        float l = dot(s.rgb, vec3(0.2126, 0.7152, 0.0722));
+        float lm = dot(m.rgb, vec3(0.2126, 0.7152, 0.0722));
+        float t = min(lm - offset, 0.92);
+        float a = clamp((l - t) * softness + 0.5, 0.0, 1.0);
+        float b = clamp((l - floorLevel) * softness + 0.5, 0.0, 1.0);
+        float v = min(a, b);
+        return vec4(v, v, v, s.a);
+    }
+    """)
+
+    // MARK: - Pipeline đầy đủ
+
+    func process(_ original: CIImage, page: ScanPage) -> CIImage {
+        process(original, quad: page.quad, rotation: page.rotation,
+                filter: page.filter, adjustments: page.adjustments)
+    }
+
+    func process(_ original: CIImage, quad: Quad, rotation: Int,
+                 filter: FilterMode, adjustments: ImageAdjustments) -> CIImage {
+        var img = normalizedOrigin(original)
+        img = perspectiveCorrected(img, quad: quad)
+        img = rotated(img, degrees: rotation)
+        img = applyFilter(filter, to: img)
+        img = applyAdjustments(adjustments, to: img)
+        return img
+    }
+
+    // MARK: - Hình học
+
+    func normalizedOrigin(_ image: CIImage) -> CIImage {
+        let e = image.extent
+        guard e.minX != 0 || e.minY != 0 else { return image }
+        return image.transformed(by: CGAffineTransform(translationX: -e.minX, y: -e.minY))
+    }
+
+    /// Cắt và nắn tứ giác thành hình chữ nhật với **tỷ lệ thật** của tờ giấy.
+    func perspectiveCorrected(_ image: CIImage, quad: Quad, preserveAspect: Bool = true) -> CIImage {
+        guard !quad.isFullImage, quad.isConvex else { return image }
+        let ext = image.extent
+        let p = quad.ciPoints(in: ext)
+
+        let f = CIFilter.perspectiveCorrection()
+        // Kẹp biên để góc nằm sát mép ảnh không sinh viền trong suốt.
+        f.inputImage = image.clampedToExtent()
+        f.topLeft = p[0]
+        f.topRight = p[1]
+        f.bottomRight = p[2]
+        f.bottomLeft = p[3]
+        f.crop = true
+        guard var out = f.outputImage, !out.extent.isInfinite, out.extent.width >= 2, out.extent.height >= 2
+        else { return image }
+        out = normalizedOrigin(out)
+        guard preserveAspect else { return out }
+
+        let ratio = AspectRatioEstimator.estimate(quad: quad, imageSize: ext.size)
+        let w = out.extent.width, h = out.extent.height
+        var targetW = w, targetH = h
+        // Giữ nguyên cạnh có nhiều pixel hơn để không mất độ phân giải.
+        if w / h > ratio { targetH = w / ratio } else { targetW = h * ratio }
+        let sx = targetW / w, sy = targetH / h
+        if abs(sx - 1) < 0.005 && abs(sy - 1) < 0.005 { return out }
+        let scaled = out.clampedToExtent().transformed(by: CGAffineTransform(scaleX: sx, y: sy))
+        return scaled.cropped(to: CGRect(x: 0, y: 0, width: floor(targetW), height: floor(targetH)))
+    }
+
+    /// Xoay theo chiều kim đồng hồ (bội số 90°), không nội suy nên không mất nét.
+    func rotated(_ image: CIImage, degrees: Int) -> CIImage {
+        let d = ((degrees % 360) + 360) % 360
+        let orientation: CGImagePropertyOrientation
+        switch d {
+        case 90: orientation = .right
+        case 180: orientation = .down
+        case 270: orientation = .left
+        default: return image
+        }
+        return normalizedOrigin(image.oriented(orientation))
+    }
+
+    func scaled(_ image: CIImage, maxDimension: CGFloat) -> CIImage {
+        let longSide = max(image.extent.width, image.extent.height)
+        guard longSide > maxDimension, longSide > 0 else { return image }
+        let f = CIFilter.lanczosScaleTransform()
+        f.inputImage = image
+        f.scale = Float(maxDimension / longSide)
+        f.aspectRatio = 1
+        return normalizedOrigin(f.outputImage ?? image)
+    }
+
+    // MARK: - Cân bằng chiếu sáng (nền cho hầu hết bộ lọc)
+
+    /// Ước lượng ánh sáng chiếu lên giấy: lấy cực đại cục bộ (loại bỏ chữ) rồi làm mịn.
+    /// Tính trên ảnh thu nhỏ để nhanh và không phụ thuộc độ phân giải.
+    /// - Returns: `local` – bản đồ chiếu sáng cùng kích thước ảnh;
+    ///   `global` – ảnh hằng số (vô hạn) mang mức sáng giấy cao nhất.
+    func illuminationMap(of image: CIImage) -> (local: CIImage, global: CIImage) {
+        let ext = image.extent
+        let longSide = max(ext.width, ext.height)
+        guard longSide > 0 else { return (image, image) }
+        let scale = min(1, 512 / longSide)
+        let small = image.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+        let smallExtent = small.extent
+
+        let maxFilter = CIFilter.morphologyMaximum()
+        maxFilter.inputImage = small.clampedToExtent()
+        maxFilter.radius = 9
+        let blur = CIFilter.gaussianBlur()
+        blur.inputImage = maxFilter.outputImage
+        blur.radius = 18
+        let bg = (blur.outputImage ?? small).cropped(to: smallExtent)
+
+        let global = bg.applyingFilter("CIAreaMaximum",
+                                       parameters: [kCIInputExtentKey: CIVector(cgRect: smallExtent)])
+            .clampedToExtent()
+        let up = bg.transformed(by: CGAffineTransform(scaleX: 1 / scale, y: 1 / scale))
+        return (up.clampedToExtent().cropped(to: ext), global)
+    }
+
+    func normalizeIllumination(_ image: CIImage, gain: Float = 1.04, chroma: Float = 0.6) -> CIImage {
+        guard let k = Self.divideKernel else { return image }
+        let map = illuminationMap(of: image)
+        return k.apply(extent: image.extent,
+                       arguments: [image, map.local, map.global, NSNumber(value: gain), NSNumber(value: chroma)])
+            ?? image
+    }
+
+    // MARK: - Bộ lọc
+
+    func applyFilter(_ mode: FilterMode, to image: CIImage) -> CIImage {
+        switch mode {
+        case .original: return image
+        case .enhanced: return enhancedColor(image)
+        case .grayscale: return grayscale(image)
+        case .blackWhite: return blackAndWhite(image)
+        case .vivid: return vividColor(image)
+        }
+    }
+
+    /// Màu nâng cao: nền sáng đều, chữ đậm rõ hơn, màu giữ tự nhiên.
+    func enhancedColor(_ image: CIImage) -> CIImage {
+        let flat = normalizeIllumination(image, gain: 1.05)
+        let cc = CIFilter.colorControls()
+        cc.inputImage = flat
+        cc.saturation = 1.08
+        cc.contrast = 1.06
+        cc.brightness = 0
+        let sharpen = CIFilter.unsharpMask()
+        sharpen.inputImage = cc.outputImage ?? flat
+        sharpen.radius = sharpenRadius(for: image)
+        sharpen.intensity = 0.35
+        return (sharpen.outputImage ?? flat).cropped(to: image.extent)
+    }
+
+    func grayscale(_ image: CIImage) -> CIImage {
+        let flat = normalizeIllumination(image, gain: 1.03)
+        let cc = CIFilter.colorControls()
+        cc.inputImage = flat
+        cc.saturation = 0
+        cc.contrast = 1.08
+        return (cc.outputImage ?? flat).cropped(to: image.extent)
+    }
+
+    func blackAndWhite(_ image: CIImage) -> CIImage {
+        guard let k = Self.adaptiveKernel else { return grayscale(image) }
+        let flat = normalizeIllumination(image, gain: 1.0)
+        let mono = CIFilter.colorControls()
+        mono.inputImage = flat
+        mono.saturation = 0
+        let gray = mono.outputImage ?? flat
+
+        let sharpen = CIFilter.unsharpMask()
+        sharpen.inputImage = gray
+        sharpen.radius = sharpenRadius(for: image)
+        sharpen.intensity = 0.5
+        let crisp = (sharpen.outputImage ?? gray).cropped(to: image.extent)
+
+        let mean = localMean(gray)
+        let out = k.apply(extent: image.extent,
+                          arguments: [crisp, mean, NSNumber(value: 0.08 as Float),
+                                      NSNumber(value: 0.42 as Float), NSNumber(value: 14 as Float)])
+        return out ?? gray
+    }
+
+    func vividColor(_ image: CIImage) -> CIImage {
+        let base = enhancedColor(image)
+        let vib = CIFilter.vibrance()
+        vib.inputImage = base
+        vib.amount = 0.45 // vibrance tăng màu nhạt nhiều hơn màu đã đậm → không quá bão hòa
+        let cc = CIFilter.colorControls()
+        cc.inputImage = vib.outputImage ?? base
+        cc.saturation = 1.05
+        cc.contrast = 1.05
+        return (cc.outputImage ?? base).cropped(to: image.extent)
+    }
+
+    /// Trung bình cục bộ (cho ngưỡng thích nghi), tính trên ảnh thu nhỏ.
+    func localMean(_ image: CIImage) -> CIImage {
+        let ext = image.extent
+        let longSide = max(ext.width, ext.height)
+        let scale = min(1, 800 / max(longSide, 1))
+        let small = image.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+        let blur = CIFilter.gaussianBlur()
+        blur.inputImage = small.clampedToExtent()
+        blur.radius = 12
+        let out = (blur.outputImage ?? small).cropped(to: small.extent)
+        return out.transformed(by: CGAffineTransform(scaleX: 1 / scale, y: 1 / scale))
+            .clampedToExtent().cropped(to: ext)
+    }
+
+    private func sharpenRadius(for image: CIImage) -> Float {
+        // ~1px ở ảnh 1500px, ~2px ở ảnh 4000px
+        let longSide = Float(max(image.extent.width, image.extent.height))
+        return min(2.5, max(0.8, longSide / 1800))
+    }
+
+    // MARK: - Điều chỉnh thủ công
+
+    func applyAdjustments(_ a: ImageAdjustments, to image: CIImage) -> CIImage {
+        guard !a.isNeutral else { return image }
+        var img = image
+
+        if a.shadowReduction > 0.001 {
+            let flat = normalizeIllumination(img, gain: 1.0)
+            let mix = CIFilter.dissolveTransition()
+            mix.inputImage = img
+            mix.targetImage = flat
+            mix.time = Float(min(max(a.shadowReduction, 0), 1))
+            img = mix.outputImage ?? img
+        }
+        if abs(a.exposure) > 0.001 {
+            let f = CIFilter.exposureAdjust()
+            f.inputImage = img
+            f.ev = Float(a.exposure)
+            img = f.outputImage ?? img
+        }
+        if a.shadows > 0.001 || a.highlights < 0.999 {
+            let f = CIFilter.highlightShadowAdjust()
+            f.inputImage = img
+            f.shadowAmount = Float(a.shadows)
+            f.highlightAmount = Float(a.highlights)
+            img = f.outputImage ?? img
+        }
+        if abs(a.brightness) > 0.001 || abs(a.contrast - 1) > 0.001 || abs(a.saturation - 1) > 0.001 {
+            let f = CIFilter.colorControls()
+            f.inputImage = img
+            f.brightness = Float(a.brightness)
+            f.contrast = Float(a.contrast)
+            f.saturation = Float(a.saturation)
+            img = f.outputImage ?? img
+        }
+        if a.sharpness > 0.001 {
+            let f = CIFilter.sharpenLuminance()
+            f.inputImage = img
+            f.sharpness = Float(a.sharpness * 1.2)
+            f.radius = sharpenRadius(for: image) * 1.4
+            img = f.outputImage ?? img
+        }
+        return img.cropped(to: image.extent)
+    }
+
+    // MARK: - Xuất ảnh
+
+    func cgImage(from image: CIImage, colorSpace: CGColorSpace? = nil) -> CGImage? {
+        context.createCGImage(image, from: image.extent, format: .RGBA8,
+                              colorSpace: colorSpace ?? outputColorSpace)
+    }
+
+    func jpegData(from image: CIImage, quality: CGFloat, colorSpace: CGColorSpace? = nil) -> Data? {
+        let opaque = image.settingAlphaOne(in: image.extent)
+        let space = colorSpace ?? outputColorSpace
+        let qualityKey = CIImageRepresentationOption(rawValue: kCGImageDestinationLossyCompressionQuality as String)
+        return context.jpegRepresentation(of: opaque, colorSpace: space, options: [qualityKey: quality])
+    }
+}

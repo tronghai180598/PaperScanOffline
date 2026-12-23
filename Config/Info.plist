@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>NSCameraUsageDescription</key>
+	<string>PaperScan dùng camera để scan tài liệu. Ảnh chỉ được xử lý và lưu trên iPhone của bạn, không bao giờ được gửi đi.</string>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>PaperScan cần quyền này để lưu các trang đã scan vào Thư viện Ảnh khi bạn yêu cầu.</string>
+	<key>UIFileSharingEnabled</key>
+	<true/>
+	<key>LSSupportsOpeningDocumentsInPlace</key>
+	<true/>
+	<key>ITSAppUsesNonExemptEncryption</key>
+	<false/>
+</dict>
+</plist>
