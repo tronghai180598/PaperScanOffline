@@ -9,7 +9,7 @@ on:
 jobs:
   test:
     name: Chạy XCTest trên iOS Simulator
-    runs-on: macos-15
+    runs-on: macos-15-intel
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
@@ -43,7 +43,7 @@ jobs:
 
   ipa:
     name: Build IPA (chưa ký)
-    runs-on: macos-15
+    runs-on: macos-15-intel
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
