@@ -28,17 +28,25 @@ final class ImageProcessor {
     /// Chia ảnh cho bản đồ chiếu sáng: nền giấy → trắng, bóng đổ biến mất,
     /// **tỷ lệ giữa các kênh màu được giữ** nên dấu đỏ vẫn đỏ, chữ ký xanh vẫn xanh.
     ///
-    /// - `b`: chiếu sáng cục bộ; `g`: mức sáng giấy toàn cục (ảnh hằng số).
-    /// - `chroma`: giữ bao nhiêu phần màu của ánh sáng khi chia (1 = cân bằng trắng hoàn toàn,
-    ///   0 = chỉ cân bằng độ sáng). Giá trị ~0.6 khử ám vàng của đèn nhưng không làm đổi sắc ảnh màu.
-    /// - Ánh sáng không được nhỏ hơn 50% mức giấy toàn cục → khối tối lớn (ảnh, logo) không bị "cháy",
-    ///   trong khi trang chụp thiếu sáng vẫn được kéo sáng đủ.
+    /// Dùng hai bản đồ:
+    /// - `f` (mịn, bán kính nhỏ): bám sát cả mép bóng đổ sắc như bóng điện thoại/bàn tay → không để lại viền bóng.
+    /// - `c` (thô, bán kính lớn): dùng cho vùng tối rộng (khối chữ đậm, logo, ảnh) để chúng không bị "tẩy trắng".
+    /// Chọn giữa hai bản đồ theo độ sáng tương đối của `f` so với giấy (`g`): giấy trong bóng vẫn còn ≥ ~35% độ sáng
+    /// giấy ngoài bóng, còn mực/ảnh tối thì thấp hơn nhiều; và theo độ bão hòa của `f` (bóng gần như không màu,
+    /// ảnh màu thì có màu).
+    /// - `chroma`: giữ bao nhiêu phần màu của ánh sáng khi chia (1 = cân bằng trắng hoàn toàn, 0 = chỉ độ sáng).
     private static let divideKernel: CIColorKernel? = CIColorKernel(source: """
-    kernel vec4 psDivide(__sample s, __sample b, __sample g, float gain, float chroma) {
-        float gm = max(max(g.r, g.g), g.b);
-        float m = max(max(b.r, b.g), b.b);
-        vec3 illum = mix(vec3(m), b.rgb, chroma);
-        illum = max(illum, vec3(max(0.5 * gm, 0.06)));
+    kernel vec4 psDivide(__sample s, __sample f, __sample c, __sample g, float gain, float chroma) {
+        float gm = max(max(max(g.r, g.g), g.b), 0.001);
+        float mf = max(max(f.r, f.g), f.b);
+        float nf = min(min(f.r, f.g), f.b);
+        float sat = (mf - nf) / max(mf, 0.001);
+        float t = smoothstep(0.22, 0.38, mf / gm) * (1.0 - smoothstep(0.2, 0.35, sat));
+        vec3 coarse = max(c.rgb, vec3(0.5 * gm));
+        vec3 light = mix(coarse, f.rgb, t);
+        float m = max(max(light.r, light.g), light.b);
+        vec3 illum = mix(vec3(m), light, chroma);
+        illum = max(illum, vec3(max(0.12 * gm, 0.04)));
         vec3 r = clamp(s.rgb / illum * gain, 0.0, 1.0);
         return vec4(r, s.a);
     }
@@ -146,37 +154,50 @@ final class ImageProcessor {
     // MARK: - Cân bằng chiếu sáng (nền cho hầu hết bộ lọc)
 
     /// Ước lượng ánh sáng chiếu lên giấy: lấy cực đại cục bộ (loại bỏ chữ) rồi làm mịn.
-    /// Tính trên ảnh thu nhỏ để nhanh và không phụ thuộc độ phân giải.
-    /// - Returns: `local` – bản đồ chiếu sáng cùng kích thước ảnh;
-    ///   `global` – ảnh hằng số (vô hạn) mang mức sáng giấy cao nhất.
-    func illuminationMap(of image: CIImage) -> (local: CIImage, global: CIImage) {
+    /// Tính trên ảnh thu nhỏ (cạnh dài 512 px) để nhanh và không phụ thuộc độ phân giải.
+    /// - Returns: `fine` – bản đồ bám sát mép bóng (bán kính nhỏ); `coarse` – bản đồ bán kính lớn bỏ qua cả
+    ///   khối tối rộng; `global` – ảnh hằng số (vô hạn) mang mức sáng giấy cao nhất. Hai bản đồ cùng kích thước ảnh.
+    func illuminationMap(of image: CIImage) -> (fine: CIImage, coarse: CIImage, global: CIImage) {
         let ext = image.extent
         let longSide = max(ext.width, ext.height)
-        guard longSide > 0 else { return (image, image) }
+        guard longSide > 0 else { return (image, image, image) }
         let scale = min(1, 512 / longSide)
         let small = image.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
         let smallExtent = small.extent
 
-        let maxFilter = CIFilter.morphologyMaximum()
-        maxFilter.inputImage = small.clampedToExtent()
-        maxFilter.radius = 9
-        let blur = CIFilter.gaussianBlur()
-        blur.inputImage = maxFilter.outputImage
-        blur.radius = 18
-        let bg = (blur.outputImage ?? small).cropped(to: smallExtent)
+        func background(maxRadius: Float, blurRadius: Float) -> CIImage {
+            let maxFilter = CIFilter.morphologyMaximum()
+            maxFilter.inputImage = small.clampedToExtent()
+            maxFilter.radius = maxRadius
+            // Đóng hình thái (max rồi min): xóa chữ tối nhỏ hơn bán kính nhưng trả mép bóng về đúng chỗ,
+            // tránh dải tối dọc mép bóng mà riêng phép max để lại.
+            let minFilter = CIFilter.morphologyMinimum()
+            minFilter.inputImage = maxFilter.outputImage
+            minFilter.radius = maxRadius
+            let blur = CIFilter.gaussianBlur()
+            blur.inputImage = minFilter.outputImage
+            blur.radius = blurRadius
+            return (blur.outputImage ?? small).cropped(to: smallExtent)
+        }
+        // Bán kính 5 px (trên 512) > nửa nét chữ thường → loại được chữ nhưng vẫn theo kịp mép bóng sắc.
+        let fine = background(maxRadius: 5, blurRadius: 3)
+        let coarse = background(maxRadius: 24, blurRadius: 18)
 
-        let global = bg.applyingFilter("CIAreaMaximum",
-                                       parameters: [kCIInputExtentKey: CIVector(cgRect: smallExtent)])
+        let global = coarse.applyingFilter("CIAreaMaximum",
+                                           parameters: [kCIInputExtentKey: CIVector(cgRect: smallExtent)])
             .clampedToExtent()
-        let up = bg.transformed(by: CGAffineTransform(scaleX: 1 / scale, y: 1 / scale))
-        return (up.clampedToExtent().cropped(to: ext), global)
+        func upscaled(_ m: CIImage) -> CIImage {
+            m.transformed(by: CGAffineTransform(scaleX: 1 / scale, y: 1 / scale)).clampedToExtent().cropped(to: ext)
+        }
+        return (upscaled(fine), upscaled(coarse), global)
     }
 
     func normalizeIllumination(_ image: CIImage, gain: Float = 1.04, chroma: Float = 0.6) -> CIImage {
         guard let k = Self.divideKernel else { return image }
         let map = illuminationMap(of: image)
         return k.apply(extent: image.extent,
-                       arguments: [image, map.local, map.global, NSNumber(value: gain), NSNumber(value: chroma)])
+                       arguments: [image, map.fine, map.coarse, map.global,
+                                   NSNumber(value: gain), NSNumber(value: chroma)])
             ?? image
     }
 

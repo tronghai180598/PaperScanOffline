@@ -36,6 +36,27 @@ final class DocumentDetectorTests: XCTestCase {
         XCTAssertFalse(DocumentDetector.hugsImageBorder(.inset(by: 0.05)))
     }
 
+    func testPrefersA4ShapedCandidates() {
+        let size = CGSize(width: 1200, height: 1600)
+        // Tờ A4 nghiêng (phối cảnh thật) gần như đúng √2.
+        XCTAssertGreaterThan(DocumentDetector.a4Likeness(TestImages.standardQuad, imageSize: size), 0.85)
+        // Dải hẹp kiểu hóa đơn: không giống A4.
+        let strip = Quad(topLeft: CGPoint(x: 0.4, y: 0.1), topRight: CGPoint(x: 0.6, y: 0.1),
+                         bottomRight: CGPoint(x: 0.6, y: 0.9), bottomLeft: CGPoint(x: 0.4, y: 0.9))
+        XCTAssertLessThan(DocumentDetector.a4Likeness(strip, imageSize: size), 0.2)
+        // Hai ứng viên cùng diện tích: hình A4 thắng.
+        let a4 = Quad(topLeft: CGPoint(x: 0.2, y: 0.2), topRight: CGPoint(x: 0.8, y: 0.2),
+                      bottomRight: CGPoint(x: 0.8, y: 0.2 + 0.6 * 1.414 * 1200 / 1600),
+                      bottomLeft: CGPoint(x: 0.2, y: 0.2 + 0.6 * 1.414 * 1200 / 1600))
+        // Hình vuông hơi lớn hơn tờ A4.
+        let square = Quad(topLeft: CGPoint(x: 0.14, y: 0.2), topRight: CGPoint(x: 0.86, y: 0.2),
+                          bottomRight: CGPoint(x: 0.86, y: 0.2 + 0.72 * 1200 / 1600),
+                          bottomLeft: CGPoint(x: 0.14, y: 0.2 + 0.72 * 1200 / 1600))
+        XCTAssertGreaterThan(square.area, a4.area)
+        XCTAssertGreaterThan(DocumentDetector.a4Likeness(a4, imageSize: size), 0.9)
+        XCTAssertGreaterThan(DocumentDetector.score(a4, imageSize: size), DocumentDetector.score(square, imageSize: size))
+    }
+
     func testNoDocumentInEmptyScene() throws {
         let empty = CIImage(color: CIColor(red: 0.3, green: 0.3, blue: 0.3)).cropped(to: CGRect(x: 0, y: 0, width: 600, height: 800))
         let cg = try XCTUnwrap(ImageProcessor.shared.cgImage(from: empty))

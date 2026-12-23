@@ -145,6 +145,42 @@ final class ColorModeTests: XCTestCase {
     }
 
     // Màu không bị mất khi lưu file (JPEG) và đọc lại
+    /// Bóng điện thoại: mép sắc, tối còn 40% – loại bóng mà bản đồ chiếu sáng cũ (làm mịn rộng, sàn 50%) để lại.
+    func testHardPhoneShadowIsRemovedWithoutEdgeBand() {
+        let page = TestImages.flatPaperCI
+        let h = page.extent.height
+        // Vùng bóng: x 0…450, y (từ trên) 600…1188 → trong tọa độ Core Image: y 0…588.
+        let shadowRect = CGRect(x: -50, y: -50, width: 500, height: h - 600 + 50)
+        let dark = CIImage(color: CIColor(red: 0.4, green: 0.4, blue: 0.4)).cropped(to: shadowRect)
+        let mask = dark.composited(over: CIImage(color: .white)).cropped(to: page.extent.insetBy(dx: -20, dy: -20))
+        let soften = CIFilter.gaussianBlur()
+        soften.inputImage = mask
+        soften.radius = 3
+        let mul = CIFilter.multiplyCompositing()
+        mul.inputImage = (soften.outputImage ?? mask).cropped(to: page.extent)
+        mul.backgroundImage = page
+        let shadowed = (mul.outputImage ?? page).cropped(to: page.extent)
+
+        func at(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: x / 840, y: y / 1188) }
+        let insideBefore = Pixel.luminance(Pixel.sample(shadowed, at: at(300, 740)))
+        XCTAssertLessThan(insideBefore, 0.45, "Ảnh test phải có bóng đậm")
+
+        let out = p.applyFilter(.enhanced, to: shadowed)
+        let inside = Pixel.luminance(Pixel.sample(out, at: at(300, 740)))
+        let outside = Pixel.luminance(Pixel.sample(out, at: at(760, 760)))
+        XCTAssertGreaterThan(inside, 0.9, "Giấy trong bóng phải trắng lại")
+        XCTAssertGreaterThan(outside, 0.9)
+        // Sát mép bóng (±20 px) không được còn dải tối/sáng.
+        let nearIn = Pixel.luminance(Pixel.sample(out, at: at(430, 740), radius: 1))
+        let nearOut = Pixel.luminance(Pixel.sample(out, at: at(470, 740), radius: 1))
+        XCTAssertGreaterThan(nearIn, 0.88, "Không còn viền bóng phía trong")
+        XCTAssertGreaterThan(nearOut, 0.88, "Không còn viền bóng phía ngoài")
+        // Chữ ký xanh nằm trong bóng vẫn xanh và đậm; khối chữ đậm (ngoài bóng) vẫn đen.
+        XCTAssertGreaterThan(Pixel.blueness(Pixel.sample(out, at: TestImages.blueBar)), 0.25)
+        XCTAssertLessThan(Pixel.luminance(Pixel.sample(out, at: TestImages.boldBlock)), 0.2)
+        XCTAssertGreaterThan(Pixel.redness(Pixel.sample(out, at: TestImages.stampCenter)), 0.45)
+    }
+
     func testSharpeningRestoresSoftTextStroke() {
         // Nét chữ 3 px bị mờ (mô phỏng ảnh hơi out nét) trên giấy trắng.
         let paper = CIImage(color: CIColor(red: 0.95, green: 0.95, blue: 0.95)).cropped(to: CGRect(x: 0, y: 0, width: 240, height: 240))
