@@ -29,7 +29,8 @@ final class DocumentDetector {
             let request = VNDetectDocumentSegmentationRequest()
             if (try? handler.perform([request])) != nil,
                let obs = request.results?.first, obs.confidence >= 0.6,
-               let d = makeDetection(obs) {
+               let d = makeDetection(obs),
+               !Self.hugsImageBorder(d.quad) {
                 return d
             }
         }
@@ -44,6 +45,13 @@ final class DocumentDetector {
             return makeDetection(obs)
         }
         return nil
+    }
+
+    /// Kết quả của mạng phân đoạn có ≥3 góc dính sát viền ảnh thường là kết quả rác
+    /// (đã gặp trên iOS Simulator: một dải ở mép dưới, kể cả với ảnh trống). Khi đó
+    /// bỏ qua và dùng `VNDetectRectanglesRequest`, vốn chỉ trả về tứ giác có cạnh thật.
+    static func hugsImageBorder(_ quad: Quad, margin: CGFloat = 0.02) -> Bool {
+        quad.points.filter { min($0.x, 1 - $0.x, $0.y, 1 - $0.y) < margin }.count >= 3
     }
 
     private func makeDetection(_ o: VNRectangleObservation) -> Detection? {

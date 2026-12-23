@@ -27,6 +27,15 @@ final class DocumentDetectorTests: XCTestCase {
         XCTAssertLessThan(detection.quad.maxCornerDistance(to: TestImages.standardQuad), 0.03)
     }
 
+    func testRejectsSegmentationResultHuggingImageBorder() {
+        // Đúng kết quả rác mà Simulator trả về cho ảnh trống.
+        let junk = Quad(topLeft: CGPoint(x: 0.007, y: 0.746), topRight: CGPoint(x: 1.0, y: 0.75),
+                        bottomRight: CGPoint(x: 1.0, y: 0.996), bottomLeft: CGPoint(x: 0.014, y: 0.996))
+        XCTAssertTrue(DocumentDetector.hugsImageBorder(junk))
+        XCTAssertFalse(DocumentDetector.hugsImageBorder(TestImages.standardQuad))
+        XCTAssertFalse(DocumentDetector.hugsImageBorder(.inset(by: 0.05)))
+    }
+
     func testNoDocumentInEmptyScene() throws {
         let empty = CIImage(color: CIColor(red: 0.3, green: 0.3, blue: 0.3)).cropped(to: CGRect(x: 0, y: 0, width: 600, height: 800))
         let cg = try XCTUnwrap(ImageProcessor.shared.cgImage(from: empty))
