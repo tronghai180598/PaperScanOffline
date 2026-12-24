@@ -67,18 +67,65 @@ final class ImageProcessor {
     }
     """)
 
+    /// Làm rõ mực sau khi cân bằng sáng:
+    /// - **Mực màu** (bút bi xanh/tím, dấu đỏ): giãn khoảng cách các kênh phụ tới kênh mạnh nhất – kênh chủ đạo
+    ///   giữ nguyên, kênh phụ giảm → mực vừa đậm màu vừa tối hơn, không bị cắt trần. Nét bút bi mỏng hay bị nhạt khi nền được làm trắng.
+    /// - **Đường cong tông**: kéo vùng xám tối (nét chữ, viền chữ khử răng cưa) về gần đen, giữ nguyên vùng sáng ≥ 0.85
+    ///   nên nền giấy không bị xám đi. Nhân cùng một hệ số cho 3 kênh → không đổi sắc màu.
+    private static let inkKernel: CIColorKernel? = CIColorKernel(source: """
+    kernel vec4 psInk(__sample s, float satBoost, float tone) {
+        vec3 c = clamp(s.rgb, 0.0, 1.0);
+        float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
+        float mx = max(max(c.r, c.g), c.b);
+        float mn = min(min(c.r, c.g), c.b);
+        float sat = (mx - mn) / max(mx, 0.001);
+        float ink = smoothstep(0.06, 0.2, sat) * (1.0 - smoothstep(0.82, 0.95, l));
+        vec3 col = clamp(vec3(mx) - (vec3(mx) - c) * (1.0 + satBoost * ink), 0.0, 1.0);
+        float l2 = max(dot(col, vec3(0.2126, 0.7152, 0.0722)), 0.0001);
+        float d = 1.0 - smoothstep(0.45, 0.85, l2);
+        float k = tone * (1.0 - 0.4 * ink);
+        col = clamp(col * (1.0 - k * d), 0.0, 1.0);
+        return vec4(col, s.a);
+    }
+    """)
+
+    func inkEnhanced(_ image: CIImage, saturationBoost: Float, tone: Float) -> CIImage {
+        guard let k = Self.inkKernel else { return image }
+        return k.apply(extent: image.extent,
+                       arguments: [image, NSNumber(value: saturationBoost), NSNumber(value: tone)]) ?? image
+    }
+
+    /// Phóng ảnh trang lên tối thiểu `longSide` px (tối đa ×2) bằng Lanczos, **trước** khi làm nét:
+    /// không tạo thêm chi tiết thật, nhưng mép chữ mượt và sắc hơn khi ảnh chụp từ xa chỉ còn ~150 dpi.
+    func upscaled(_ image: CIImage, toLongSide longSide: CGFloat) -> CIImage {
+        let ext = image.extent
+        let current = max(ext.width, ext.height)
+        guard longSide > 0, current > 0, current < longSide * 0.98 else { return image }
+        let s = min(longSide / current, 2.0)
+        let f = CIFilter.lanczosScaleTransform()
+        f.inputImage = image.clampedToExtent().cropped(to: ext.insetBy(dx: -4, dy: -4))
+        f.scale = Float(s)
+        f.aspectRatio = 1
+        guard let out = f.outputImage else { return image }
+        return out.clampedToExtent().cropped(to: CGRect(x: 0, y: 0,
+                                                        width: floor(ext.width * s), height: floor(ext.height * s)))
+    }
+
     // MARK: - Pipeline đầy đủ
 
-    func process(_ original: CIImage, page: ScanPage) -> CIImage {
+    func process(_ original: CIImage, page: ScanPage, minimumLongSide: CGFloat = 0) -> CIImage {
         process(original, quad: page.quad, rotation: page.rotation,
-                filter: page.filter, adjustments: page.adjustments)
+                filter: page.filter, adjustments: page.adjustments, minimumLongSide: minimumLongSide)
     }
 
     func process(_ original: CIImage, quad: Quad, rotation: Int,
-                 filter: FilterMode, adjustments: ImageAdjustments) -> CIImage {
+                 filter: FilterMode, adjustments: ImageAdjustments,
+                 minimumLongSide: CGFloat = 0) -> CIImage {
         var img = normalizedOrigin(original)
         img = perspectiveCorrected(img, quad: quad)
         img = rotated(img, degrees: rotation)
+        // "Màu gốc" giữ nguyên điểm ảnh; các chế độ có làm nét mới cần phóng trước.
+        if filter != .original { img = upscaled(img, toLongSide: minimumLongSide) }
         img = applyFilter(filter, to: img)
         img = applyAdjustments(adjustments, to: img)
         return img
@@ -221,8 +268,9 @@ final class ImageProcessor {
         cc.saturation = 1.08
         cc.contrast = 1.06
         cc.brightness = 0
+        let inked = inkEnhanced(cc.outputImage ?? flat, saturationBoost: 0.6, tone: 0.3)
         let sharpen = CIFilter.unsharpMask()
-        sharpen.inputImage = cc.outputImage ?? flat
+        sharpen.inputImage = inked
         sharpen.radius = sharpenRadius(for: image)
         sharpen.intensity = 0.7
         return crispText(sharpen.outputImage ?? flat).cropped(to: image.extent)
@@ -234,8 +282,9 @@ final class ImageProcessor {
         cc.inputImage = flat
         cc.saturation = 0
         cc.contrast = 1.08
+        let toned = inkEnhanced(cc.outputImage ?? flat, saturationBoost: 0, tone: 0.3)
         let sharpen = CIFilter.unsharpMask()
-        sharpen.inputImage = cc.outputImage ?? flat
+        sharpen.inputImage = toned
         sharpen.radius = sharpenRadius(for: image)
         sharpen.intensity = 0.7
         return crispText(sharpen.outputImage ?? flat).cropped(to: image.extent)

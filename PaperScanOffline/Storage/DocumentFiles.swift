@@ -131,6 +131,8 @@ struct DocumentFiles {
 enum PageRenderer {
     static let processedQuality: CGFloat = 0.9
     static let thumbnailMaxPixel: CGFloat = 480
+    /// Trang đã xử lý có cạnh dài ≥ 2600 px (~280 dpi trên A4) kể cả khi chụp hơi xa.
+    static let minimumLongSide: CGFloat = 2600
 
     @discardableResult
     static func render(page: ScanPage, documentID: UUID, files: DocumentFiles) throws -> CGSize {
@@ -138,7 +140,7 @@ enum PageRenderer {
             let source = files.originalURL(documentID, page.id)
             guard let original = CIImage(contentsOf: source) else { throw ScanError.invalidImage }
             let p = ImageProcessor.shared
-            let output = p.process(original, page: page)
+            let output = p.process(original, page: page, minimumLongSide: minimumLongSide)
             guard let data = p.jpegData(from: output, quality: processedQuality) else { throw ScanError.encodingFailed }
             let processedURL = files.processedURL(documentID, page.id)
             try data.write(to: processedURL, options: .atomic)

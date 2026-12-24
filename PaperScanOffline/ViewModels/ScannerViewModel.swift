@@ -55,6 +55,7 @@ final class ScannerViewModel: ObservableObject {
     private var missedFrames = 0
 
     var canCaptureMore: Bool { pages.count < maxPages }
+    static let tooFarHint = "Đưa máy lại gần hơn để chữ nét hơn"
 
     init(maxPages: Int = ScanDocument.maxPages) {
         self.maxPages = maxPages
@@ -92,7 +93,11 @@ final class ScannerViewModel: ObservableObject {
         }
         guard autoCapture, !isCapturing else {
             captureProgress = 0
-            hint = result.detection == nil ? "Đưa tài liệu vào khung hình" : "Nhấn nút để chụp"
+            if let q = result.detection?.quad {
+                hint = q.area < autoController.preferredArea ? Self.tooFarHint : "Nhấn nút để chụp"
+            } else {
+                hint = "Đưa tài liệu vào khung hình"
+            }
             return
         }
 
@@ -106,6 +111,9 @@ final class ScannerViewModel: ObservableObject {
         case .waitingForNewPage:
             captureProgress = 0
             hint = "Đã chụp – đặt trang tiếp theo"
+        case .tooFar:
+            captureProgress = 0
+            hint = Self.tooFarHint
         case .capture:
             captureProgress = 1
             Task { await capture(auto: true) }

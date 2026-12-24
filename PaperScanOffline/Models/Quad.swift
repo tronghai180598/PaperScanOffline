@@ -120,6 +120,13 @@ struct Quad: Codable, Equatable {
         zip(points, other.points).map { hypot($0.x - $1.x, $0.y - $1.y) }.max() ?? 0
     }
 
+    /// Kéo 4 góc vào trong về phía tâm theo tỷ lệ `k` (0.025 ≈ cắt bớt ~1.2% mỗi cạnh).
+    /// Dùng cho khung tự nhận diện: thà mất 1% lề trắng còn hơn lẹm dải mặt bàn tối ở mép trang.
+    func shrunk(by k: CGFloat) -> Quad {
+        let c = center
+        return Quad(points: points.map { CGPoint(x: $0.x + (c.x - $0.x) * k, y: $0.y + (c.y - $0.y) * k) })
+    }
+
     func interpolated(to other: Quad, factor t: CGFloat) -> Quad {
         Quad(points: zip(points, other.points).map {
             CGPoint(x: $0.x + ($1.x - $0.x) * t, y: $0.y + ($1.y - $0.y) * t)

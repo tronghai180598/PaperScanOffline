@@ -147,7 +147,8 @@ final class AutoCaptureTests: XCTestCase {
         _ = c.update(quad: quad, cameraSettled: true, now: t0)
         _ = c.update(quad: quad, cameraSettled: true, now: t0 + 1)
         c.didCapture(quad: quad, at: t0 + 1)
-        let far = Quad.inset(by: 0.3)
+        // Cùng cỡ (đủ gần), dịch sang phải 0.13 > rearmDistance
+        let far = Quad(points: quad.points.map { CGPoint(x: $0.x + 0.13, y: $0.y) })
         _ = c.update(quad: far, cameraSettled: true, now: t0 + 2)
         XCTAssertEqual(c.update(quad: far, cameraSettled: true, now: t0 + 3), .capture)
     }
@@ -158,6 +159,28 @@ final class AutoCaptureTests: XCTestCase {
         for i in 0..<20 {
             XCTAssertEqual(c.update(quad: tiny, cameraSettled: true, now: t0 + Double(i) * 0.2), .searching)
         }
+    }
+
+    /// Giấy chiếm 25% khung hình (chụp xa → trang chỉ ~150 dpi): không tự chụp, nhắc lại gần;
+    /// đưa lại gần thì đếm giữ yên lại từ đầu rồi mới chụp.
+    func testWaitsUntilPaperIsCloseEnough() {
+        var c = AutoCaptureController()
+        let far = Quad.inset(by: 0.25)
+        XCTAssertLessThan(far.area, c.preferredArea)
+        for i in 0..<15 {
+            XCTAssertEqual(c.update(quad: far, cameraSettled: true, now: t0 + Double(i) * 0.2), .tooFar)
+        }
+        let near = Quad.inset(by: 0.15)
+        XCTAssertEqual(c.update(quad: near, cameraSettled: true, now: t0 + 3.0), .holding(0))
+        XCTAssertNotEqual(c.update(quad: near, cameraSettled: true, now: t0 + 3.5), .capture)
+        XCTAssertEqual(c.update(quad: near, cameraSettled: true, now: t0 + 4.0), .capture)
+    }
+
+    func testShrunkPullsCornersTowardCenter() {
+        let q = Quad.inset(by: 0.1).shrunk(by: 0.025)
+        XCTAssertEqual(q.topLeft.x, 0.1 + 0.4 * 0.025, accuracy: 1e-9)
+        XCTAssertEqual(q.bottomRight.y, 0.9 - 0.4 * 0.025, accuracy: 1e-9)
+        XCTAssertEqual(q.center.x, 0.5, accuracy: 1e-9)
     }
 }
 

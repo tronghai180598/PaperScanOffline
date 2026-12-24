@@ -4,6 +4,10 @@ import Foundation
 /// Chuẩn bị một ảnh vừa chụp / nhập: xoay đứng, lưu bản gốc chất lượng cao,
 /// nhận diện góc giấy trên ảnh tĩnh độ phân giải cao, tạo thumbnail.
 enum CaptureProcessor {
+    static let detectionMaxPixel: CGFloat = 2048
+    /// Thu khung tự nhận diện vào ~1.2% mỗi cạnh để không lẹm viền mặt bàn.
+    static let autoCropInset: CGFloat = 0.025
+
     static var stagingDirectory: URL {
         FileManager.default.temporaryDirectory.appendingPathComponent("PaperScanCapture", isDirectory: true)
     }
@@ -37,9 +41,10 @@ enum CaptureProcessor {
             try jpeg.write(to: url, options: .atomic)
 
             var quad = fallbackQuad ?? .full
-            if let small = ImageFiles.downsampledImage(at: url, maxPixelSize: 1280),
+            // Nhận diện góc trên ảnh 2048 px (trước đây 1280) → sai số góc nhỏ hơn ~1.6 lần.
+            if let small = ImageFiles.downsampledImage(at: url, maxPixelSize: detectionMaxPixel),
                let detection = detector.detect(cgImage: small) {
-                quad = detection.quad
+                quad = detection.quad.shrunk(by: autoCropInset)
             }
             return CapturedPage(id: UUID(), imageURL: url, quad: quad,
                                 pixelSize: upright.extent.size,

@@ -11,12 +11,16 @@ struct AutoCaptureController {
         case searching
         case holding(Double)
         case waitingForNewPage
+        /// Có tài liệu nhưng chiếm quá ít khung hình → ảnh trang sẽ thiếu điểm ảnh (mờ). Không tự chụp.
+        case tooFar
         case capture
     }
 
     var stableDuration: TimeInterval = 0.9
     var movementTolerance: CGFloat = 0.02
     var minimumArea: CGFloat = 0.10
+    /// Tờ giấy phải chiếm ≥ 30% khung hình (cạnh dài ≈ 2300 px trên ảnh 12 MP) thì mới tự chụp.
+    var preferredArea: CGFloat = 0.30
     var cooldown: TimeInterval = 1.5
     var rearmDistance: CGFloat = 0.12
     var rearmAfterLoss: TimeInterval = 0.35
@@ -55,6 +59,10 @@ struct AutoCaptureController {
         }
 
         guard armed else { return .waitingForNewPage }
+        guard quad.area >= preferredArea else {
+            stableSince = now
+            return .tooFar
+        }
         if let t = lastCaptureAt, now.timeIntervalSince(t) < cooldown { return .holding(0) }
 
         let elapsed = now.timeIntervalSince(stableSince ?? now)

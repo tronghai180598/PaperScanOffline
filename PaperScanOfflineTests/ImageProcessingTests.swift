@@ -205,6 +205,51 @@ final class ColorModeTests: XCTestCase {
         }
     }
 
+    /// Mực bút bi nhạt (như số ngày viết tay) phải xanh đậm hơn so với chỉ cân bằng sáng; nền vẫn trắng.
+    func testFaintBallpointInkBecomesDeeperAndMoreSaturated() {
+        let rect = CGRect(x: 0, y: 0, width: 240, height: 240)
+        let paper = CIImage(color: CIColor(red: 0.93, green: 0.93, blue: 0.92)).cropped(to: rect)
+        let ink = CIImage(color: CIColor(red: 0.55, green: 0.62, blue: 0.88)).cropped(to: CGRect(x: 116, y: 60, width: 8, height: 120))
+        let img = ink.composited(over: paper)
+        let c = CGPoint(x: 0.5, y: 0.5), bg = CGPoint(x: 0.12, y: 0.12)
+
+        let base = Pixel.sample(p.normalizeIllumination(img, gain: 1.05), at: c)
+        let out = p.applyFilter(.enhanced, to: img)
+        let inkOut = Pixel.sample(out, at: c)
+        XCTAssertGreaterThan(Pixel.blueness(inkOut), Pixel.blueness(base) + 0.08, "Mực xanh phải đậm màu hơn")
+        XCTAssertLessThan(Pixel.luminance(inkOut), Pixel.luminance(base) - 0.05, "Mực phải tối hơn")
+        XCTAssertGreaterThan(Pixel.luminance(Pixel.sample(out, at: bg)), 0.93, "Nền giấy vẫn trắng")
+        XCTAssertLessThan(Pixel.chroma(Pixel.sample(out, at: bg)), 0.03, "Nền giấy không bị ám màu")
+    }
+
+    /// Nét chữ xám (chữ in mảnh, khử răng cưa) được kéo về gần đen ở cả màu nâng cao và ảnh xám.
+    func testGrayTextIsPushedTowardBlack() {
+        let rect = CGRect(x: 0, y: 0, width: 240, height: 240)
+        let paper = CIImage(color: CIColor(red: 0.94, green: 0.94, blue: 0.94)).cropped(to: rect)
+        let text = CIImage(color: CIColor(red: 0.42, green: 0.42, blue: 0.42)).cropped(to: CGRect(x: 116, y: 60, width: 8, height: 120))
+        let img = text.composited(over: paper)
+        let c = CGPoint(x: 0.5, y: 0.5), bg = CGPoint(x: 0.12, y: 0.12)
+        for (mode, gain) in [(FilterMode.enhanced, Float(1.05)), (.grayscale, Float(1.03))] {
+            let base = Pixel.luminance(Pixel.sample(p.normalizeIllumination(img, gain: gain), at: c))
+            let out = p.applyFilter(mode, to: img)
+            XCTAssertLessThan(Pixel.luminance(Pixel.sample(out, at: c)), base - 0.08, "\(mode): chữ xám phải đậm hơn")
+            XCTAssertGreaterThan(Pixel.luminance(Pixel.sample(out, at: bg)), 0.93, "\(mode): nền vẫn trắng")
+        }
+    }
+
+    /// Trang chụp xa (840×1188 ≈ 100 dpi) được phóng ×2 trước khi làm nét; "Màu gốc" giữ nguyên điểm ảnh.
+    func testSmallPagesAreUpscaledBeforeSharpening() {
+        let img = TestImages.flatPaperCI
+        let up = p.process(img, quad: .full, rotation: 0, filter: .enhanced, adjustments: .neutral, minimumLongSide: 2600)
+        XCTAssertEqual(up.extent, CGRect(x: 0, y: 0, width: 1680, height: 2376), "Phóng tối đa ×2")
+        XCTAssertGreaterThan(Pixel.redness(Pixel.sample(up, at: TestImages.stampCenter)), 0.45, "Nội dung giữ đúng vị trí")
+        XCTAssertGreaterThan(Pixel.luminance(Pixel.sample(up, at: CGPoint(x: 0.999, y: 0.5), radius: 0)), 0.5, "Mép không trong suốt")
+        let orig = p.process(img, quad: .full, rotation: 0, filter: .original, adjustments: .neutral, minimumLongSide: 2600)
+        XCTAssertEqual(orig.extent, img.extent)
+        let big = p.upscaled(CIImage(color: .white).cropped(to: CGRect(x: 0, y: 0, width: 2000, height: 2700)), toLongSide: 2600)
+        XCTAssertEqual(big.extent.size, CGSize(width: 2000, height: 2700), "Ảnh đã đủ lớn thì không phóng")
+    }
+
     func testAspectStretchUsesFullTargetSizeWithoutTransparentEdges() {
         let img = TestImages.scene(quad: TestImages.standardQuad)
         let out = p.perspectiveCorrected(img, quad: TestImages.standardQuad)
