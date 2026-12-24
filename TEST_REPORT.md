@@ -4,8 +4,8 @@
 | Hạng mục | Trạng thái |
 |---|---|
 | Build ứng dụng (Debug + Release iphoneos) | ✅ **BUILD SUCCEEDED** – GitHub Actions `macos-15`, Xcode 16.4 (23/12/2026) |
-| Chạy XCTest trên iOS Simulator | ✅ **75 test: 74 đạt, 0 lỗi, 1 bỏ qua** (test camera – simulator không có camera) |
-| Thử trên iPhone thật | ⛔ **Chưa thực hiện** |
+| Chạy XCTest trên iOS Simulator | ✅ **77 test: 76 đạt, 0 lỗi, 1 bỏ qua** (test camera – simulator không có camera) |
+| Thử trên iPhone thật | 🟡 **Một phần** – cài qua Sideloadly, người dùng đã scan thử nhiều lần (phản hồi ở mục Lịch sử) |
 | Kiểm chứng toán học của thuật toán ước lượng tỷ lệ giấy | ✅ **Đã chạy** (bản port C# 1:1, xem mục 3) |
 | Kiểm tra tham số của các test tỷ lệ/phối cảnh | ✅ **Đã chạy** (C#) |
 | Audit quyền riêng tư/offline trên mã nguồn | ✅ **Đã chạy** (xem PRIVACY_AUDIT.md) |
@@ -29,6 +29,10 @@
 7. Phản hồi từ iPhone thật (lần 5): quầng bẩn quanh dòng chữ, kém hơn bản trước. Nguyên nhân: kernel mực coi viền màu JPEG
    quanh chữ đen là mực màu và làm đậm. Sửa: chỉ tăng mực có bão hòa ≥ 0.22 và tối < 0.8, đẩy điểm sáng gần trung tính về trắng.
    Thêm 1 test kernel. Lần 6: **75 test, 0 lỗi, 1 bỏ qua.**
+8. Phản hồi từ iPhone thật (lần 6): nền sạch, chữ đen nét; còn 3 lỗi: con dấu đỏ ngả nâu sẫm, số viết bút bi bị lấm tấm,
+   một đường mảnh 1–2 px ở mép trên/phải. Sửa: không làm tối pixel đã xác định là mực màu, bảo vệ nét nhạt xanh/đỏ khỏi bị tẩy
+   trắng, tẩy viền ~0.3% cạnh dài trang ở các chế độ đã xử lý. Thêm 2 test. Lần 7: **77 test, 0 lỗi, 1 bỏ qua.**
+   Chưa kiểm chứng trên iPhone thật.
 
 Giao diện, camera, tự chụp thật, Neural Engine, lưu vào Photos/Files và hiệu năng trên máy thật **chưa được kiểm chứng** –
 cần chạy checklist ở mục 4 trên iPhone.
@@ -40,7 +44,7 @@ xcodebuild test -project PaperScanOffline.xcodeproj -scheme PaperScanOffline \
 ```
 Chạy thêm một lần trên iPhone thật (camera + Neural Engine cho nhận diện tài liệu).
 
-## 2. Danh mục test (75 test, 5 file)
+## 2. Danh mục test (77 test, 5 file)
 Ảnh kiểm thử được **sinh tổng hợp** (`TestSupport.swift`): tờ A4 có 14 dòng chữ 11pt, nét mảnh 1 px, khối chữ đậm, khối ảnh màu
 gradient, chữ ký xanh, con dấu đỏ; được chiếu qua **camera pinhole thật** (nghiêng 24°/14°) lên mặt bàn tối, tùy chọn bóng đổ
 (tối 45%) và thiếu sáng (40% độ sáng). Vì nội dung đã biết, test đo màu tại từng vị trí thay vì chỉ "chạy không lỗi".
