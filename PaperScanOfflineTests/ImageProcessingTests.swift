@@ -261,6 +261,41 @@ final class ColorModeTests: XCTestCase {
         XCTAssertGreaterThan(Pixel.redness(run(0.85, 0.25, 0.25)), 0.5)
     }
 
+    /// Bản 1.6 trên máy thật: dấu đỏ ngả nâu, nét bút bi mảnh lốm đốm.
+    func testInkKernelKeepsStampBrightAndFaintStrokes() {
+        func run(_ r: CGFloat, _ g: CGFloat, _ b: CGFloat) -> SIMD3<Double> {
+            let img = CIImage(color: CIColor(red: r, green: g, blue: b)).cropped(to: CGRect(x: 0, y: 0, width: 8, height: 8))
+            return Pixel.sample(p.inkEnhanced(img, saturationBoost: 1.0, tone: 0.3), at: CGPoint(x: 0.5, y: 0.5), radius: 0)
+        }
+        // Dấu đỏ: kênh đỏ không bị làm tối (đỏ tươi, không nâu).
+        let stamp = run(0.85, 0.30, 0.30)
+        XCTAssertGreaterThan(stamp.x, 0.83, "Dấu đỏ phải giữ độ tươi")
+        XCTAssertGreaterThan(Pixel.redness(stamp), 0.5)
+        // Nét dấu đỏ nhạt và nét bút bi xanh nhạt (mép nét mảnh) không bị xóa trắng.
+        let faintRed = run(0.95, 0.74, 0.74)
+        XCTAssertGreaterThan(Pixel.redness(faintRed), 0.15, "Nét dấu nhạt phải còn")
+        let faintPen = run(0.74, 0.79, 0.93)
+        XCTAssertGreaterThan(Pixel.blueness(faintPen), 0.10, "Mép nét bút bi phải còn")
+        XCTAssertLessThan(Pixel.luminance(faintPen), 0.9)
+    }
+
+    /// Đường tối mảnh sát mép (mép giấy/mặt bàn) được phủ trắng; nội dung bên trong giữ nguyên, kích thước không đổi.
+    func testThinDarkLineAtPageEdgeIsCleaned() {
+        let page = TestImages.flatPaperCI
+        let ext = page.extent
+        let line = CIImage(color: CIColor(red: 0.2, green: 0.2, blue: 0.2))
+            .cropped(to: CGRect(x: 0, y: ext.height - 2, width: ext.width, height: 2))
+        let img = line.composited(over: page).cropped(to: ext)
+        let out = p.process(img, quad: .full, rotation: 0, filter: .enhanced, adjustments: .neutral)
+        XCTAssertEqual(out.extent, ext)
+        XCTAssertGreaterThan(Pixel.luminance(Pixel.sample(out, at: CGPoint(x: 0.5, y: 0.5 / ext.height), radius: 0)), 0.97,
+                             "Mép trên phải trắng")
+        XCTAssertLessThan(Pixel.luminance(Pixel.sample(out, at: TestImages.boldBlock)), 0.2, "Nội dung giữ nguyên")
+        let orig = p.process(img, quad: .full, rotation: 0, filter: .original, adjustments: .neutral)
+        XCTAssertLessThan(Pixel.luminance(Pixel.sample(orig, at: CGPoint(x: 0.5, y: 0.5 / ext.height), radius: 0)), 0.5,
+                          "Màu gốc không bị can thiệp")
+    }
+
     /// Trang chụp xa (840×1188 ≈ 100 dpi) được phóng ×2 trước khi làm nét; "Màu gốc" giữ nguyên điểm ảnh.
     func testSmallPagesAreUpscaledBeforeSharpening() {
         let img = TestImages.flatPaperCI

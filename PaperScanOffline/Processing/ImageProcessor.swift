@@ -75,6 +75,10 @@ final class ImageProcessor {
     /// - **Làm trắng viền quanh chữ**: JPEG của camera để lại quầng màu nhạt (be/vàng, độ bão hòa ~0.1–0.2, sáng ~0.8–0.9)
     ///   bám quanh nét chữ đen. Bản 1.5 coi quầng này là "mực màu" và làm đậm thêm → vệt bẩn quanh dòng chữ.
     ///   Nay mực màu phải thật sự có màu (bão hòa ≥ 0.22) và đủ tối (< 0.8); điểm ảnh sáng, gần trung tính bị đẩy về trắng.
+    /// - Bản 1.6 trên máy thật: dấu đỏ ngả nâu (đường cong tông vẫn làm tối mực màu) và nét bút bi mảnh lốm đốm
+    ///   (phần mực nhạt bị làm trắng). Nay đường cong tông bỏ qua mực màu (kênh chủ đạo giữ nguyên → đỏ tươi);
+    ///   nét nhạt **xanh/tím** (kênh lam trội) hoặc **đỏ** (r trội, g ≈ b) không bị làm trắng. Quầng JPEG có màu be
+    ///   (r > g > b) nên vẫn được làm sạch.
     private static let inkKernel: CIColorKernel? = CIColorKernel(source: """
     kernel vec4 psInk(__sample s, float satBoost, float tone, float whiten) {
         vec3 c = clamp(s.rgb, 0.0, 1.0);
@@ -86,10 +90,13 @@ final class ImageProcessor {
         vec3 col = clamp(vec3(mx) - (vec3(mx) - c) * (1.0 + satBoost * ink), 0.0, 1.0);
         float l2 = max(dot(col, vec3(0.2126, 0.7152, 0.0722)), 0.0001);
         float d = 1.0 - smoothstep(0.3, 0.75, l2);
-        float k = tone * (1.0 - 0.4 * ink);
+        float k = tone * (1.0 - ink);
         col = clamp(col * (1.0 - k * d), 0.0, 1.0);
         float neutral = 1.0 - smoothstep(0.2, 0.35, sat);
-        float w = smoothstep(0.74, 0.9, l2) * neutral * whiten;
+        float cool = smoothstep(0.03, 0.08, c.b - max(c.r, c.g)) * smoothstep(0.1, 0.18, sat);
+        float reddish = smoothstep(0.08, 0.15, c.r - c.g) * (1.0 - smoothstep(0.04, 0.1, abs(c.g - c.b)));
+        float protect = max(cool, reddish);
+        float w = smoothstep(0.74, 0.9, l2) * neutral * (1.0 - protect) * whiten;
         col = mix(col, vec3(1.0), w);
         return vec4(col, s.a);
     }
@@ -134,8 +141,19 @@ final class ImageProcessor {
         // "Màu gốc" giữ nguyên điểm ảnh; các chế độ có làm nét mới cần phóng trước.
         if filter != .original { img = upscaled(img, toLongSide: minimumLongSide) }
         img = applyFilter(filter, to: img)
+        if filter != .original { img = cleanedBorder(img) }
         img = applyAdjustments(adjustments, to: img)
         return img
+    }
+
+    /// Phủ trắng một khung rất mảnh (~0.3% cạnh dài, ~8 px ở 2600 px) quanh trang đã xử lý:
+    /// xóa đường tối 1–2 px do mép giấy/mặt bàn sát khung cắt. Lề A4 rộng ≥ 2 cm nên không chạm nội dung.
+    func cleanedBorder(_ image: CIImage) -> CIImage {
+        let ext = image.extent
+        let w = max(2, (max(ext.width, ext.height) * 0.003).rounded())
+        guard ext.width > w * 8, ext.height > w * 8 else { return image }
+        return image.cropped(to: ext.insetBy(dx: w, dy: w))
+            .composited(over: CIImage(color: .white).cropped(to: ext))
     }
 
     // MARK: - Hình học
