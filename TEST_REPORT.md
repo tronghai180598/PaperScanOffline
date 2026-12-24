@@ -4,7 +4,7 @@
 | Hạng mục | Trạng thái |
 |---|---|
 | Build ứng dụng (Debug + Release iphoneos) | ✅ **BUILD SUCCEEDED** – GitHub Actions `macos-15`, Xcode 16.4 (23/12/2026) |
-| Chạy XCTest trên iOS Simulator | ✅ **74 test: 73 đạt, 0 lỗi, 1 bỏ qua** (test camera – simulator không có camera) |
+| Chạy XCTest trên iOS Simulator | ✅ **75 test: 74 đạt, 0 lỗi, 1 bỏ qua** (test camera – simulator không có camera) |
 | Thử trên iPhone thật | ⛔ **Chưa thực hiện** |
 | Kiểm chứng toán học của thuật toán ước lượng tỷ lệ giấy | ✅ **Đã chạy** (bản port C# 1:1, xem mục 3) |
 | Kiểm tra tham số của các test tỷ lệ/phối cảnh | ✅ **Đã chạy** (C#) |
@@ -26,6 +26,9 @@
 6. **Lần 5** (sau bản scan thử thứ 2: ~150 dpi, mực bút bi nhạt, viền bàn ở mép): chặn tự chụp khi giấy chiếm < 30% khung hình,
    phóng trang lên ≥ 2600 px trước khi làm nét, kernel tăng đậm mực + đường cong tông, nhận diện góc ở 2048 px và thu khung ~1.2%.
    Thêm 5 test. **74 test, 0 lỗi, 1 bỏ qua.** Chưa kiểm chứng trên iPhone thật.
+7. Phản hồi từ iPhone thật (lần 5): quầng bẩn quanh dòng chữ, kém hơn bản trước. Nguyên nhân: kernel mực coi viền màu JPEG
+   quanh chữ đen là mực màu và làm đậm. Sửa: chỉ tăng mực có bão hòa ≥ 0.22 và tối < 0.8, đẩy điểm sáng gần trung tính về trắng.
+   Thêm 1 test kernel. Lần 6: **75 test, 0 lỗi, 1 bỏ qua.**
 
 Giao diện, camera, tự chụp thật, Neural Engine, lưu vào Photos/Files và hiệu năng trên máy thật **chưa được kiểm chứng** –
 cần chạy checklist ở mục 4 trên iPhone.
@@ -37,7 +40,7 @@ xcodebuild test -project PaperScanOffline.xcodeproj -scheme PaperScanOffline \
 ```
 Chạy thêm một lần trên iPhone thật (camera + Neural Engine cho nhận diện tài liệu).
 
-## 2. Danh mục test (74 test, 5 file)
+## 2. Danh mục test (75 test, 5 file)
 Ảnh kiểm thử được **sinh tổng hợp** (`TestSupport.swift`): tờ A4 có 14 dòng chữ 11pt, nét mảnh 1 px, khối chữ đậm, khối ảnh màu
 gradient, chữ ký xanh, con dấu đỏ; được chiếu qua **camera pinhole thật** (nghiêng 24°/14°) lên mặt bàn tối, tùy chọn bóng đổ
 (tối 45%) và thiếu sáng (40% độ sáng). Vì nội dung đã biết, test đo màu tại từng vị trí thay vì chỉ "chạy không lỗi".
