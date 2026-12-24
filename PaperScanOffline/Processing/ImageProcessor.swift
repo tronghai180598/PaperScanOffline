@@ -71,28 +71,35 @@ final class ImageProcessor {
     /// - **Mực màu** (bút bi xanh/tím, dấu đỏ): giãn khoảng cách các kênh phụ tới kênh mạnh nhất – kênh chủ đạo
     ///   giữ nguyên, kênh phụ giảm → mực vừa đậm màu vừa tối hơn, không bị cắt trần. Nét bút bi mỏng hay bị nhạt khi nền được làm trắng.
     /// - **Đường cong tông**: kéo vùng xám tối (nét chữ, viền chữ khử răng cưa) về gần đen, giữ nguyên vùng sáng ≥ 0.85
-    ///   nên nền giấy không bị xám đi. Nhân cùng một hệ số cho 3 kênh → không đổi sắc màu.
+    ///   (chỉ vùng < 0.75) nên nền giấy không bị xám đi. Nhân cùng một hệ số cho 3 kênh → không đổi sắc màu.
+    /// - **Làm trắng viền quanh chữ**: JPEG của camera để lại quầng màu nhạt (be/vàng, độ bão hòa ~0.1–0.2, sáng ~0.8–0.9)
+    ///   bám quanh nét chữ đen. Bản 1.5 coi quầng này là "mực màu" và làm đậm thêm → vệt bẩn quanh dòng chữ.
+    ///   Nay mực màu phải thật sự có màu (bão hòa ≥ 0.22) và đủ tối (< 0.8); điểm ảnh sáng, gần trung tính bị đẩy về trắng.
     private static let inkKernel: CIColorKernel? = CIColorKernel(source: """
-    kernel vec4 psInk(__sample s, float satBoost, float tone) {
+    kernel vec4 psInk(__sample s, float satBoost, float tone, float whiten) {
         vec3 c = clamp(s.rgb, 0.0, 1.0);
         float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
         float mx = max(max(c.r, c.g), c.b);
         float mn = min(min(c.r, c.g), c.b);
         float sat = (mx - mn) / max(mx, 0.001);
-        float ink = smoothstep(0.06, 0.2, sat) * (1.0 - smoothstep(0.82, 0.95, l));
+        float ink = smoothstep(0.22, 0.4, sat) * (1.0 - smoothstep(0.62, 0.82, l));
         vec3 col = clamp(vec3(mx) - (vec3(mx) - c) * (1.0 + satBoost * ink), 0.0, 1.0);
         float l2 = max(dot(col, vec3(0.2126, 0.7152, 0.0722)), 0.0001);
-        float d = 1.0 - smoothstep(0.45, 0.85, l2);
+        float d = 1.0 - smoothstep(0.3, 0.75, l2);
         float k = tone * (1.0 - 0.4 * ink);
         col = clamp(col * (1.0 - k * d), 0.0, 1.0);
+        float neutral = 1.0 - smoothstep(0.2, 0.35, sat);
+        float w = smoothstep(0.74, 0.9, l2) * neutral * whiten;
+        col = mix(col, vec3(1.0), w);
         return vec4(col, s.a);
     }
     """)
 
-    func inkEnhanced(_ image: CIImage, saturationBoost: Float, tone: Float) -> CIImage {
+    func inkEnhanced(_ image: CIImage, saturationBoost: Float, tone: Float, whiten: Float = 1) -> CIImage {
         guard let k = Self.inkKernel else { return image }
         return k.apply(extent: image.extent,
-                       arguments: [image, NSNumber(value: saturationBoost), NSNumber(value: tone)]) ?? image
+                       arguments: [image, NSNumber(value: saturationBoost), NSNumber(value: tone),
+                                   NSNumber(value: whiten)]) ?? image
     }
 
     /// Phóng ảnh trang lên tối thiểu `longSide` px (tối đa ×2) bằng Lanczos, **trước** khi làm nét:
@@ -268,7 +275,7 @@ final class ImageProcessor {
         cc.saturation = 1.08
         cc.contrast = 1.06
         cc.brightness = 0
-        let inked = inkEnhanced(cc.outputImage ?? flat, saturationBoost: 0.6, tone: 0.3)
+        let inked = inkEnhanced(cc.outputImage ?? flat, saturationBoost: 1.0, tone: 0.3)
         let sharpen = CIFilter.unsharpMask()
         sharpen.inputImage = inked
         sharpen.radius = sharpenRadius(for: image)

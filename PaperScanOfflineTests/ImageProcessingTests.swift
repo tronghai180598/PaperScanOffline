@@ -237,6 +237,30 @@ final class ColorModeTests: XCTestCase {
         }
     }
 
+    /// Kernel mực, đo trực tiếp từng loại điểm ảnh (sau cân bằng sáng).
+    /// Lỗi bản 1.5 trên máy thật: quầng màu nhạt do JPEG quanh chữ đen bị làm đậm thành vệt bẩn quanh dòng chữ.
+    func testInkKernelCleansJPEGHalosAndOnlyBoostsRealInk() {
+        func run(_ r: CGFloat, _ g: CGFloat, _ b: CGFloat, boost: Float = 1.0) -> SIMD3<Double> {
+            let img = CIImage(color: CIColor(red: r, green: g, blue: b)).cropped(to: CGRect(x: 0, y: 0, width: 8, height: 8))
+            return Pixel.sample(p.inkEnhanced(img, saturationBoost: boost, tone: 0.3), at: CGPoint(x: 0.5, y: 0.5), radius: 0)
+        }
+        // Quầng be quanh chữ (bão hòa ~0.17, sáng ~0.86) và nền giấy hơi ám vàng → trắng.
+        for halo in [(0.95, 0.86, 0.79), (0.88, 0.86, 0.80), (0.97, 0.95, 0.90)] {
+            let out = run(halo.0, halo.1, halo.2)
+            XCTAssertGreaterThan(Pixel.luminance(out), 0.95, "Quầng \(halo) phải thành trắng")
+            XCTAssertLessThan(Pixel.chroma(out), 0.05, "Quầng \(halo) không được còn màu")
+        }
+        let white = run(1, 1, 1)
+        XCTAssertGreaterThan(Pixel.luminance(white), 0.99)
+        // Mực bút bi xanh nhạt → xanh đậm hơn và tối hơn.
+        let pen = run(0.62, 0.70, 0.99)
+        XCTAssertGreaterThan(Pixel.blueness(pen), (0.99 - 0.70) + 0.08)
+        XCTAssertLessThan(Pixel.luminance(pen), 0.62)
+        // Chữ xám → gần đen hơn; dấu đỏ vẫn đỏ.
+        XCTAssertLessThan(Pixel.luminance(run(0.45, 0.45, 0.45, boost: 0)), 0.45 - 0.08)
+        XCTAssertGreaterThan(Pixel.redness(run(0.85, 0.25, 0.25)), 0.5)
+    }
+
     /// Trang chụp xa (840×1188 ≈ 100 dpi) được phóng ×2 trước khi làm nét; "Màu gốc" giữ nguyên điểm ảnh.
     func testSmallPagesAreUpscaledBeforeSharpening() {
         let img = TestImages.flatPaperCI
