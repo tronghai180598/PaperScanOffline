@@ -23,7 +23,7 @@
    CI chuyển sang `macos-15-intel` (runner arm64 không được cấp). Lần 3: **67 test, 0 lỗi, 1 bỏ qua.**
 5. Phản hồi từ iPhone thật: bóng điện thoại còn trên bản scan. Sửa: hai bản đồ chiếu sáng (mịn bám mép bóng + thô cho khối tối),
    đóng hình thái; bộ nhận diện chọn ứng viên lớn và giống A4 nhất. Thêm 2 test. Lần 4: **69 test, 0 lỗi, 1 bỏ qua.**
-5. **Lần 5** (sau bản scan thử thứ 2: ~150 dpi, mực bút bi nhạt, viền bàn ở mép): chặn tự chụp khi giấy chiếm < 30% khung hình,
+6. **Lần 5** (sau bản scan thử thứ 2: ~150 dpi, mực bút bi nhạt, viền bàn ở mép): chặn tự chụp khi giấy chiếm < 30% khung hình,
    phóng trang lên ≥ 2600 px trước khi làm nét, kernel tăng đậm mực + đường cong tông, nhận diện góc ở 2048 px và thu khung ~1.2%.
    Thêm 5 test. **74 test, 0 lỗi, 1 bỏ qua.** Chưa kiểm chứng trên iPhone thật.
 
